@@ -1,0 +1,317 @@
+# AgentAncient 项目总结（交接文档）
+
+> 更新时间：2026-10-28 00:15　|　工作目录：`D:\htdocs\AgentAncient`
+> 本文档供下一个 WorkBuddy 会话接手，涵盖项目全貌、运行方式、当前状态与待办。
+
+---
+
+## 一、项目定位
+
+「管理控制台 + MCP 服务」体系：管理员在 Web 控制台管理 token / tools / prompts / 素材库，
+并通过 MCP 服务对外提供 token 鉴权与授权查询能力（AI 客户端如 WorkBuddy 可接入）。
+
+```
+D:\htdocs\AgentAncient\
+├── agent.py                      # FastAPI Agent 入口（单文件），内部拉起 mcp_server.py 子进程
+├── mcp_server.py                 # 通用 MCP Server（单文件）：tools + prompts，可调远程接口
+└── token-svc\                    # ★ 当前主要工作：Token 生成与管理系统
+    ├── app.py                    # FastAPI 后端（单文件），MySQL 持久化；含 db()/run_sql() 连接层
+    ├── db_config.json            # MySQL 凭据（敏感，勿外发勿入库）
+    ├── index.html                # 管理控制台 SPA（登录后访问 /）
+    ├── login.html                # 登录页（访问 /login）
+    ├── start.bat                 # 双击运行：选 Python → 装依赖 → 起服务 → 开浏览器
+    ├── mcp_kb.py                 # ★ 知识库 MCP Server（读写 + tool_call 执法），自带 db()/run_sql()
+    ├── uploads\                  # 素材库上传的文件（经 /files/<文件名> 访问）
+    ├── port.txt / pid.txt        # 当前端口与进程 PID（start.bat 与排障用）
+    └── svc.log                   # 最近一次后台启动的日志
+```
+
+## 二、启动方式
+
+- **双击 `token-svc\start.bat`**：自动选 Python、装依赖、起服务、开浏览器；端口被占自动顺延（8000→8100），结果写 port.txt / pid.txt。
+- 或命令行：`python app.py`，端口优先取环境变量 `PORT`。
+- 登录账号：`superadminS13` / `superadminS13`（管理员固定 accounts.id=1，可覆盖：环境变量 ADMIN_USER / ADMIN_PASS）。
+
+## 三、token-svc 功能清单（当前已完成）
+
+### 1. 用户管理（Token 管理）
+- 生成 **恰好 61 位** `[A-Za-z0-9]` token，绑定 UserId（**全局唯一**），带有效期（默认 30 天）
+- 列表 **20 条/页**分页，支持按 UserId 搜索、状态标签（active / expired / revoked）
+- 「编辑」弹窗智能修改：UserId / 备注 / 有效期（只传的字段才改）；「撤销」token
+- **UserId「1」保留给系统管理员**：API 校验 + DB 触发器双重拦截，业务不可占用
+
+### 2. 登录与会话
+- 用户名密码登录，PBKDF2-SHA256 哈希，HttpOnly Cookie 会话（内存 SESSIONS，8 小时 TTL，重启需重新登录）
+- `/api/*` 全部由 auth_guard 中间件保护（/api/login 与 OPTIONS 除外）
+- 侧栏底部显示当前登录者头像 + 用户名 + ID
+
+### 3. Tools 管理
+- 注册自定义远程 HTTP 工具（名称唯一，method/url/headers/body/enabled），支持「测试」真实调用（urllib，零依赖）
+- 前端 URL 有 `clean_url()` 清洗：去零宽字符、全角 `：／` 转半角、缺协议自动补 `https://`
+
+### 4. Prompts 管理
+- 注册 prompt 模板（`{{变量}}` 占位），支持「预览」渲染（`/render` 返回渲染结果 + 缺失变量）
+
+### 5. 素材库管理
+- 上传文件 / 添加网站链接，**自动提取文本入库**：网页抓正文（HTMLParser），文件支持 txt/md/csv/json/html/xml/docx
+- 上限：正文 20 万字符、抓取 2MB；支持手动重「抓取」、「内容」弹窗看全文
+- 侧栏分组：Tools / Prompts 一组在上，用户管理 / 素材库一组在下
+
+### 6. 管理员授权（★ 最新改动，授权只在后台做）
+- **原则：MCP 无任何授权写入能力，授权只能管理员在控制台完成**
+- 用户管理每行新增「**授权**」按钮 → 弹窗按 token 勾选接口（内置接口 + 已启用 tools，带标签区分）
+- API：`GET /api/interfaces`、`GET /api/tokens/{token}/grants`、`POST /api/tokens/{token}/grants`（`{interface, allow}`，校验接口必须在清单内）
+- 存储：`token_grants` 表（token+interface 主键，**有记录=已授权，默认全部拒绝**）
+
+## 四、MCP 服务（mcp_kb.py）
+
+> 历史注记：原有的只读鉴权 MCP `mcp_svc_gmortise_study.py`（verify_token / check_permission /
+> list_grants / list_interfaces）因零调用、能力与控制台完全重叠，已于 2026-10-27 移除
+> （未留备份；如需恢复，按 mcp_kb.py 的协议骨架重写约 300 行即可）。鉴权查询能力由控制台与
+> mcp_kb 的 `auth()` 覆盖。
+
+- 知识库 MCP 详见第九节；**tool_call 是 token_grants 的执法点**（未授权的接口默认拒绝）
+- 上一级目录的 `mcp_server.py` 是另一套通用 HTTP 工具 MCP Server，与本项目独立
+
+## 五、数据库（MySQL：mcp_gmortise_study，本机 MySQL84 @3306）
+
+> 2026-10-27 从 SQLite（tokens.db）全量迁移，2026-10-28 完成收尾：**tokens.db 已删除**，
+> 共用适配层 `db_common.py` 也已删除。现在 app.py 与 mcp_kb.py **各自直连 pymysql**，
+> 各内置两个小函数：`db()` 建连接、`run_sql(conn, sql, params)` 执行并返回游标。
+> 注意 pymysql 的 `Cursor.execute()` 返回「受影响行数」而非游标（sqlite3 返回游标），
+> 所以取值一律走 `run_sql(...).fetchone()`，不要写成 `conn.cursor().execute(...).fetchall()`。
+
+| 表 | 用途 |
+|---|---|
+| tokens | token 记录（user_id 唯一键；触发器拦 user_id='1'） |
+| tools / prompts | 自定义工具 / 提示词注册表 |
+| assets | 素材库（type=file/link，含 content/content_len/fetched_at/fetch_status） |
+| accounts | 登录账号（管理员固定 id=1，用户名唯一） |
+| token_grants | 授权记录（主键 token+interface；**tool_call 据此执法**） |
+| kb_entries | 知识库条目（user_id 归属；kind=knowledge/mistake；含 answer/analysis/mastered/kind_source） |
+
+## 六、环境注意事项（踩过的坑）
+
+- 本机 `curl` 走代理会拦截 localhost，测试本机服务必须加 `--noproxy '*'`
+- 端口占用排障：读 port.txt 拿端口 → `netstat -ano | findstr :端口` 拿 PID → `Stop-Process -Id <pid>`，再重启
+- FastAPI/uvicorn/pymysql 装在 WorkBuddy 自带 Python 3.13；用户主 Python 为 3.10，跨解释器需各自装依赖
+- Windows 下旧进程残留常导致启动失败（exit 1），先清端口再启动
+- 环境变量 `REDIS_URL` 已配置（Memurai，Redis 兼容），当前业务暂未用上，预留
+- **MySQL 8.4 踩坑记录**：`stored` 是保留字，SQL 里必须写 `` `stored` ``；`SUM()` 返回 Decimal，
+  直接 json.dumps 会炸，要 int() 转换；触发器无 `IF NOT EXISTS`（先查后建，错误 1359 忽略）；
+  SQLite 的 `BEFORE UPDATE OF col` 语法 MySQL 不支持，用 `IF NEW.col='1'` 等价改写
+
+## 七、待办 / 下一步建议（接手人从这里开始）
+
+1. **start.bat 双击验证**：改动后未重新走一遍双击启动流程，建议回归验证一次
+2. **Redis 集成**：REDIS_URL 已就绪但未接入，可考虑 token 会话 / 授权缓存迁移到 Redis
+3. **PDF 素材提取**：当前不支持 PDF，需先转 docx/txt，可后续接 pdf 文本提取
+4. **agent.py / mcp_server.py 与 token-svc 的打通**：agent 入口尚未接入 token 鉴权体系
+5. **授权粒度细化（可选）**：如需按 token 记录「谁在何时授权」，token_grants 可加操作人字段
+6. `.env`（目录下「。env」文件）内容未纳入本文档，接手后自行查看敏感配置
+7. **知识库控制台页面**：`kb_entries` 目前只能经 MCP 读写，管理后台没有入口（见第九节「已知限制」）
+8. **检索升级（可选）**：关键词检索 → 向量语义检索，可用 `。env` 里的 doubao-embedding
+
+## 八、工作约定（沿袭用户偏好）
+
+- 默认工作目录 `D:\htdocs\AgentAncient`；凭据统一收拢到 `D:\htdocs\Ai-centerInfo\`（每 IP 一个 `*.ssh.md`，私钥不进 git）
+- 重大修改先预演/预览，确认后落地；执行后做回归验证与冒烟测试，并清理垃圾文件
+- 代码精简、不破坏其他功能、不臆测；界面迭代常以截图 + 「去掉/改成 X」指令进行，改完 Ctrl+F5 硬刷新验证
+
+## 九、知识库 MCP（mcp_kb.py）— 2026-10-27 新增
+
+**定位**：给 WorkBuddy（或其他 AI 客户端）用的「孩子学习记录」服务。孩子上传的内容存进
+`kb_entries`，分两类：**知识库 knowledge**（笔记/知识点）与**错题库 mistake**（错题订正）。
+
+**接入方式**：已写入 `C:\Users\40776\.workbuddy\mcp.json`，服务名 `agent-ancient-kb`。
+首次需在 WorkBuddy 连接器管理页点「信任」才会生效。
+
+- 启动命令：`C:\Users\40776\.workbuddy\binaries\python\versions\3.13.12\python.exe D:\htdocs\AgentAncient\token-svc\mcp_kb.py`
+- 协议：stdio JSON-RPC；存储 MySQL（mcp_gmortise_study，常驻服务），仅依赖 pymysql（连接内联在本文件）
+
+**鉴权与隔离**：kb_* 工具只校验 token 有效（存在/未撤销/未过期），不走 `token_grants`——
+因为知识库是「自己的数据」，每次读写都锁定到该 token 的 `user_id`，天然无法越权。
+**tool_call 则强制查 `token_grants`**：管理员没勾选的接口一律拒绝，这是授权体系的执法点。
+
+**10 个工具**：`kb_add` / `kb_search` / `kb_list` / `kb_get` / `kb_update` / `kb_delete` / `kb_stats` / `kb_classify` / `tool_list` / `tool_call`
+
+**关键设计**
+1. **数据归属用 user_id，不用 token**：换 token 不丢数据；token 只作凭证，同时记在条目里便于溯源。
+2. **自动判别可解释**：关键词（错题词/知识词）+ 结构特征（题号、选项括号、`我的答案:`、`正确答案:`、`解析:`）
+   打分，输出 `kind / confidence / signals / ambiguous`，不做黑盒猜测。
+3. **判错可改**：`kb_update` 传 `kind` 改判，`kind_source` 记 `explicit / auto / corrected`，
+   `kb_stats` 能看出「自动判别被人工改判多少次」，据此调规则。
+4. **去重**：同 user 同 title 同 content 直接返回原条目，避免孩子连点堆积。
+5. prompt `study_kb_assistant`：约束模型「拿不准先问一句再落库」，而不是硬猜。
+
+**已验证（冒烟）**：判别准确（知识 conf 0.8 / 错题 conf 0.95）、新增/去重/检索/改判/掌握标记/统计、
+无效 token 与不存在 id 报错、**跨用户隔离**（B 读/删/改 A 的条目全部被拒，搜索命中 0）。测试数据已清理。
+
+**已知限制**
+- 检索是关键词 LIKE + 权重打分，**无向量语义检索**；`。env` 里有 doubao-embedding（1024 维）可后续接入
+- 控制台暂无知识库页面（只能经 MCP 访问）；需要时补 `/api/kb` 只读接口 + 前端列表
+
+## 十、变更记录
+
+> 说明：本节按时间倒序记录「改动 + 验证 + 回滚」，避免接手人重复踩坑。
+> 另注：本文档第一、二节仍写着 `app.py`，实际已拆为 `backendToolLists.py`（:8000 后台+MCP 网关）
+> 与 `interface.py`（:8001 业务接口），线上部署在服务器 `/ttguoguo`（见第十一节的入口表）。
+
+### 2026-10-31　agent.py 升级为最小可用 Agent（LLM + MCP 工具循环）
+
+**改动**（`agent.py`）：
+- `/agent/chat` 从「正则匹配 URL」假 Agent 换成真实实现：消息交给火山方舟豆包
+  （`doubao-seed-2-0-mini-260428`，OpenAI 兼容 `/chat/completions`），MCP tools/list 转
+  OpenAI function 格式；模型返回 tool_calls 就经 MCP 执行、结果以 role=tool 回填，循环最多 5 轮。
+- 新增 `ark_chat()`（标准库 urllib，零新依赖）；ARK_BASE_URL / ARK_API_KEY / ARK_MODEL
+  可用同名环境变量覆盖（默认值取自项目 `。env`；**方舟 key 是 ark- 开头那个**，sk- 开头那个不是方舟的）。
+- 启动端口支持 `PORT` 环境变量（默认仍 8000）；删除无用的 `import re`。
+
+**验证**（PORT=8200 本地实测）：
+- 「用 get_json 请求 httpbin.org/get 告诉我 origin」→ `{"reply":"39.157.106.54","used_tools":["get_json"]}` ✅
+- 无工具直答 → 正常回复、used_tools 为空 ✅
+
+### 2026-10-30　后台新增「操作日志」：每个 token 何时调了什么工具（带分页）
+
+**需求**：用户管理每行加「日志」按钮，弹窗分页展示该 UserId 的工具调用记录（时间 / 工具 / 结果）。
+
+**改动**（本地 `token-svc/`，已同步服务器 `/ttguoguo/app/`）：
+- `interface.py`：新增 `call_logs` 表（懒建表 `_ensure_call_logs`，幂等）+ `_log_call()`；`_run_kb_gated` 汇聚点记录所有内置 kb 工具调用（MCP 转发的与直连的都恰好记一次，ok 标记成败；日志失败不影响业务）。
+- `backendToolLists.py`：`init_db` 幂等建 `call_logs`；`/api/remote-tools/call` 的**远程 HTTP 工具**分支记日志（内置的由 interface 记，避免重复）；新增会话保护接口 `GET /api/call-logs?user_id=&page=&page_size=`（按 id 倒序，LEFT JOIN tokens 取备注/孩子名，返回 total/total_pages/items）。
+- `index.html`：用户管理每行操作列新增「日志」按钮 → `logsModal` 弹窗（时间/UserId/备注/工具/成功失败 5 列，10 条/页上一页/下一页）。
+
+**验证**：
+- 本地：MCP(8090) 调 kb_stats → call_logs 落库 → 测试管理员登录 → `/api/call-logs` 返回分页数据 → 无会话 401。
+- 线上：真实 MCP 调用后 `call_logs` 出现记录（user_id=12, kb_stats, ok=1）；管理员登录 `/api/call-logs` 返回含 note「user」的 JSON；无会话 401；页面含 openLogs。
+
+**回滚**：`cp /ttguoguo/app/{interface.py,backendToolLists.py,index.html}{.bak-20261030223615,}` + 重启 ttgg-backend/ttgg-interface + `docker exec cr-nginx nginx -s reload`。
+
+### 2026-10-30　token 备注里的孩子名称透传给 AI（称呼个性化）
+
+**需求**：「用户管理」token 的备注字段存孩子名称，把名称反馈给 AI，让 AI 按名字称呼孩子。
+
+**改动**（三处 + skill）：
+- `backendToolLists.py`：`auth_token` SELECT 增加 `note` 列；新增白名单接口
+  `GET /api/remote-token-info?token=...`（返回 `{user_id, note}`），
+  `token_auth_prefixes` 加入 `/api/remote-token-info`。
+- `mcp_http.py`：新增 `_child_name(token)`（调 backend 拿 note，失败返回空串）；
+  `initialize` 的 `instructions` 注入「孩子名叫『X』，请全程用『X』称呼」；
+  `_handle_rpc` 改为 `eff_token = AUTH_AS_TOKEN or 请求头 Bearer`——没配静态 AUTH 也能按各客户端 token 个性化。
+  踩坑：`mcp_kb._call_json` 成功时**直接返回 dict**（失败抛 ValueError），不是 `(status, json)` 元组。
+- `interface.py`：`auth_token` 同样带出 `note`；`kb_stats` 返回新增 `child_name`（兜底通道，
+  工具结果必然进模型上下文，即使客户端不读 MCP instructions 也能拿到名字）。
+- skill `gmortise-study/SKILL.md`：语言规范首条改为「称呼以 token 备注为准（instructions 或 kb_stats.child_name），没有才默认user」；`references/kb-api.md` 补 `child_name` 字段。
+
+**顺带修复（本地端口问题）**：`pick_free_port`（backend + interface）原只 bind 探测，
+Windows 允许重复 bind 已占用端口导致双绑（8000 被 geo_cms_api 长期占用，请求被旧进程接走返回 404）。
+改为 bind 后再 connect 探测二次确认；interface 默认起点改 8101（与 backend 段错开避免同时启动竞态；
+服务器 compose 已有 `INTERFACE_PORT: "8001"` 钉死，不受影响）。
+
+**发布与验证**：3 个 py 上传 `/ttguoguo/app/`（备份 `.bak-1030155xxx`），`docker compose restart backend interface mcp`，
+随后 **必须 `docker exec cr-nginx nginx -s reload`**（容器重启 IP 变，nginx 缓存旧上游 502——每次重启容器后都要做）。
+验证：`/api/remote-token-info` 返回 `{"user_id":"12","note":"user"}`（线上备注已是user）；
+线上 MCP initialize instructions 已带「本助手服务的孩子名叫「user」…」。
+
+**兜底强化（第二轮，回应「新会话 AI 不知道称呼」）**：WorkBuddy 等客户端不一定把 MCP instructions
+传给模型（客户端实现不一），且旧连接不会重拉。故把识别信号放进**工具描述**（必然进模型上下文）：
+`kb_stats` 的 description（interface.py 注册信息 + 本地/服务器 tools 表各 UPDATE 一次）改为
+「返回 child_name（本 token 对应孩子的名称）……对话开始时请先调用它确认如何称呼孩子」；
+skill 增加「新会话首次记录/复习前先调 kb_stats 拿 child_name」。已验证线上 tool_list 返回新描述。
+
+**回滚**：`cp /ttguoguo/app/{文件}.bak-1030155xxx /ttguoguo/app/{文件}` + restart 三容器 + reload nginx。
+
+### 2026-10-30　用户管理列表 token 点击即复制
+
+**改动**：`index.html` 用户管理列表的 token 列（原只显示前 16 位截断值，仅生成弹窗有「复制」按钮）
+改为可点击：`onclick="copy('${it.token}')"` 复制**完整** 61 位 token，新增 `.copyable` 样式
+（`cursor:pointer` + hover 变蓝下划线），`title="点击复制完整 token"` 提示。
+
+**验证**：paramiko（带口令私钥 `id_<server-ip>`，口令见 Ai-centerInfo 的 ssh.md）上传
+`/ttguoguo/app/index.html`（先备份 `.bak-103015xxxx`），容器挂载 `/ttguoguo/app -> /app` 即时生效；
+admin 登录后 `curl / | grep -c copyable` = 3，线上确认。
+注意：验证入口是 `/`（登录后），`/index.html` 路由不存在（404），`/` 未登录 307 → `/login`。
+
+**回滚**：服务器 `cp /ttguoguo/app/index.html.bak-103015xxxx /ttguoguo/app/index.html` 即可。
+
+### 2026-10-30　Prompts 增加「暴露给 MCP」开关（expose 列）
+
+**问题**：后台「Prompts 管理」新建的 prompt 一律 `builtin=0`（`create_prompt` 的 INSERT 里没有这一列），
+而 MCP 的 `/api/mcp-prompts` 只返回 `WHERE builtin=1`，所以**从后台新建的 prompt 在 MCP 里永远看不到**。
+唯一能看见的那条 `study_kb_assistant` 是 `init_db` 单独回填的。
+
+**为什么新增 `expose` 列而不是复用 `builtin`**：`builtin=1` 同时承载「不可改名 / 不可删除」的保护
+（`update_prompt` 拦改名、`delete_prompt` 拦删除）。若把用户自建的暴露项也置 `builtin=1`，
+用户就再也删不掉自己建的 prompt 了。故拆成两列：
+
+| 列 | 含义 | 谁写 |
+|---|---|---|
+| `builtin` | 代码注册的内置项，恒暴露、不可改名、不可删 | 只有 `init_db` |
+| `expose` | 「暴露给 MCP」开关，默认 0 | 后台表单 |
+
+MCP 可见条件改为 **`builtin=1 OR expose=1`**。
+
+**改动文件**（本地 `D:\htdocs\AgentAncient\token-svc`，线上 `/ttguoguo/app`，均为 bind mount）
+
+- `backendToolLists.py`
+  - `init_db`：`ALTER TABLE prompts ADD COLUMN expose TINYINT NOT NULL DEFAULT 0`（容错 1060 重复列）
+  - `prompt_row`：多返回 `expose` 与 `mcp_visible`（=builtin or expose）
+  - `PromptSave`：加 `expose: Optional[bool] = None`；**None 与 False 必须区分**——
+    PATCH 不传时保持原值，否则老客户端只改模板会把暴露状态冲掉
+  - `create_prompt`：INSERT 带上 `expose`
+  - `update_prompt`：`expose is None` 走原语句，否则多更新一列
+  - `mcp_prompts`：`WHERE builtin=1 OR expose=1`
+- `index.html`
+  - 表单加勾选框 `#p_expose` + 说明文案 `#exposeHint`（`syncExposeHint()` 按状态切换）
+  - 列表新增「MCP」列（`可见` / `仅后台`），表头与空态 `colspan` 由 5 改 6
+  - 编辑内置项时勾选框 `disabled` 并提示「始终暴露，不可关闭」
+
+**验证**（脚本临时生成、跑完即删，未入库）
+
+- 本地 23 项全过：新建暴露 → MCP 列表出现；不传 expose → 只后台可见；
+  PATCH 只改模板 → expose 保持；PATCH expose=false → 立刻从 MCP 消失；内置项删除/改名仍被拒
+- 线上 11 项全过（`https://backend.zs-sy.com` + `https://mcp.zs-sy.com/mcp` 端到端），
+  含「关开关后 MCP 立刻拉不到」——`load_prompts()` 每次请求实时拉取，无需重启任何服务
+- 测试数据已清理，线上 `prompts` 仍为 1 条（`study_kb_assistant`）
+
+**部署 / 回滚**
+
+```
+scp backendToolLists.py index.html root@<server-ip>:/ttguoguo/app/
+docker compose restart backend        # 代码有挂载，重启即生效；init_db 会自动补 expose 列
+```
+
+回滚用服务器同目录的 `backendToolLists.py.bak-10300008` / `index.html.bak-10300008`；
+`expose` 列留着无害（旧代码不读它）。
+
+**仍未解决（下一步候选）**
+
+1. `prompts/get` 不支持参数：`mcp_http.py` 里 `arguments` 恒为 `[]`，模板原样返回，
+   写了 `{{变量}}` 客户端看到的就是字面 `{{变量}}`（后台 `/render` 才有替换）。要用变量得改协议层
+2. `/api/mcp-prompts` 无分页，`load_prompts()` 每次全量拉取；条数到几百时会拖慢 `prompts/list`
+
+## 十一、线上部署（服务器 <server-ip>）
+
+> `ttguoguo.com` **未备案**，阿里云在 80/443 按 Host 拦截（`Server: Beaver`），HTTPS 也签不下来。
+> 现用已备案的 `zs-sy.com` 子域顶上；备案后把 nginx 的 `server_name` 换回即可（模板见
+> `deploy/ttguoguo/nginx/ttguoguo.conf.ssl`，换回约 5 分钟）。
+
+| 角色 | 现用域名 | 容器 | 端口 |
+|---|---|---|---|
+| MCP（HTTP/SSE） | `https://mcp.zs-sy.com/mcp` | `ttgg-mcp` | 8090 |
+| 管理后台 | `https://backend.zs-sy.com/` | `ttgg-backend` | 8000 |
+| 业务接口 | `https://app.zs-sy.com/` | `ttgg-interface` | 8001 |
+| MySQL | 仅内网 | `ttgg-mysql` | 3306 |
+
+- 部署目录 `/ttguoguo`：`app/`（代码，bind mount 进容器）、`data/mysql`、`data/uploads`、
+  `init/01-data.sql`（迁移数据）、`.env`（MySQL root 口令 + 后台账号 `admin`）
+- 改代码后：`cd /ttguoguo && docker compose restart <服务>`（**不用 rebuild**）
+- **`cr-nginx` 的 `conf.d` 是打进镜像的**（无 bind mount）：配置改动要
+  `docker cp <conf> cr-nginx:/etc/nginx/conf.d/ && docker exec cr-nginx nginx -s reload`；
+  宿主机副本在 `/opt/cashregister/deploy/docker/nginx/conf.d/`，容器 recreate 会丢，`build nginx` 才带进镜像
+- 容器重建后 IP 变，nginx 缓存旧解析会 502 → `docker exec cr-nginx nginx -s reload`
+- 证书在 `/opt/cashregister/deploy/docker/certs`（`mcp.zs-sy.com` 单域、`backend.zs-sy.com` 含 SAN `app`），
+  已有 cron 每月 1 日 3:00 走 `renew-ssl.sh` 自动续
+- 签证书顺序：**先 `certonly --dry-run` 验 HTTP-01，再打生产**。`app/backend` 曾因 DNS 残留旧 IP
+  失败 5 次，触发 Let's Encrypt「每域名每小时 5 次失败」限流（dry-run 不占配额）
+- 容器命名坑：`ttgg-mcp` 原先漏了 `volumes: ./app:/app`（代码烤进镜像），已在 compose 补上
+

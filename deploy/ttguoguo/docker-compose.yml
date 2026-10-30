@@ -1,0 +1,126 @@
+# /ttguoguo —— 知识库后台 + 业务接口 + HTTP MCP
+#
+#   mysql      专属库（mysql:8.0），数据落 ./data/mysql，首次启动执行 init/01-data.sql
+#   backend    backendToolLists.py :8000  后台管理 + tools_list + tool_call 分发
+#   interface  interface.py       :8001  用户业务接口 /api/kb/*
+#   mcp        mcp_http.py        :8090  MCP over HTTP（POST /mcp）
+#
+# 三个服务只监听容器内网；对外由 cr-nginx（已有容器，占用 80/443）反代，
+# cr-nginx 需加入本项目网络：docker network connect ttguoguo_ttgg cr-nginx
+name: ttguoguo
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: ttgg-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: mcp_gmortise_study
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+08:00
+      - --max_connections=200
+    volumes:
+      - ./data/mysql:/var/lib/mysql
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 30s
+    networks:
+      - ttgg
+
+  backend:
+    build: .
+    image: ttguoguo-app:latest
+    container_name: ttgg-backend
+    restart: unless-stopped
+    command: ["python", "backendToolLists.py"]
+    environment:
+      TZ: Asia/Shanghai
+      PORT: "8000"
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_USER: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      DB_NAME: mcp_gmortise_study
+      DB_CHARSET: utf8mb4
+      INTERFACE_BASE: http://interface:8001
+      ADMIN_USER: ${ADMIN_USER}
+      ADMIN_PASS: ${ADMIN_PASS}
+    volumes:
+      - ./app:/app
+      - ./data/uploads:/app/uploads
+    ports:
+      - "127.0.0.1:18000:8000"       # 仅供本机调试，外网走 nginx
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - ttgg
+      - crfront
+
+  interface:
+    build: .
+    image: ttguoguo-app:latest
+    container_name: ttgg-interface
+    restart: unless-stopped
+    command: ["python", "interface.py"]
+    environment:
+      TZ: Asia/Shanghai
+      INTERFACE_PORT: "8001"
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_USER: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      DB_NAME: mcp_gmortise_study
+      DB_CHARSET: utf8mb4
+    volumes:
+      - ./app:/app
+      - ./data/uploads:/app/uploads
+    ports:
+      - "127.0.0.1:18001:8001"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    networks:
+      - ttgg
+      - crfront
+
+  mcp:
+    build: .
+    image: ttguoguo-app:latest
+    container_name: ttgg-mcp
+    restart: unless-stopped
+    command: ["python", "mcp_http.py"]
+    environment:
+      TZ: Asia/Shanghai
+      MCP_PORT: "8090"
+      TOKEN_SVC_BASE: http://backend:8000
+      MCP_HTTP_AUTH: ${MCP_HTTP_AUTH:-}
+    volumes:
+      - ./app:/app          # 与 backend/interface 一致：改代码 restart 即生效，无需重建镜像
+    ports:
+      - "127.0.0.1:18090:8090"
+    depends_on:
+      backend:
+        condition: service_started
+    networks:
+      - ttgg
+      - crfront
+
+networks:
+  ttgg:
+    name: ttguoguo_ttgg
+    driver: bridge
+  # 复用 cr-nginx 所在网络，nginx 才能用容器名反代（重建 nginx 也不会失联）
+  crfront:
+    name: cashregister_frontend
+    external: true

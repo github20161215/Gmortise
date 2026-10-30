@@ -1,0 +1,1126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>管理控制台</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; margin: 0; background: #f5f6f8; color: #1f2329; }
+    .layout { display: flex; min-height: 100vh; }
+    /* 左侧栏 */
+    .side { width: 190px; flex: none; background: #fff; border-right: 1px solid #e5e6eb; padding: 18px 10px; }
+    .logo { font-size: 16px; font-weight: 600; padding: 4px 10px 14px; border-bottom: 1px solid #eef0f3; margin-bottom: 10px; }
+    .nav-item { display: block; padding: 10px 12px; border-radius: 8px; font-size: 14px; color: #4e5969; cursor: pointer; margin-bottom: 4px; user-select: none; }
+    .nav-sep { height: 1px; background: #eef0f3; margin: 10px 4px; }
+    .nav-item:hover { background: #f2f3f5; }
+    .nav-item.active { background: #e8f0ff; color: #3370ff; font-weight: 600; }
+    /* 主区 */
+    .main { flex: 1; min-width: 0; padding: 24px 22px 60px; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    .sub { color: #8a8f99; font-size: 13px; margin-bottom: 20px; }
+    .card { background: #fff; border: 1px solid #e5e6eb; border-radius: 10px; padding: 18px; margin-bottom: 20px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+    label { font-size: 13px; color: #4e5969; display: block; margin-bottom: 6px; }
+    input, select, textarea { padding: 8px 10px; border: 1px solid #d9d9d9; border-radius: 6px; font-size: 14px; outline: none; font-family: inherit; }
+    input:focus, select:focus, textarea:focus { border-color: #3370ff; }
+    .f-name { width: 220px; }
+    .f-days { width: 120px; }
+    .f-note { width: 240px; }
+    .f-url { width: 380px; max-width: 100%; }
+    textarea.f-full { width: 100%; min-height: 90px; resize: vertical; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }
+    button { padding: 9px 16px; border: none; border-radius: 6px; background: #3370ff; color: #fff; font-size: 14px; cursor: pointer; }
+    button:hover { background: #245bdb; }
+    button.ghost { background: #fff; color: #3370ff; border: 1px solid #3370ff; }
+    button.danger { background: #fff; color: #f53f3f; border: 1px solid #f53f3f; }
+    button.sm { padding: 4px 10px; font-size: 12px; }
+    .result { margin-top: 14px; padding: 12px; background: #f0f5ff; border: 1px solid #c9d8ff; border-radius: 6px; font-size: 13px; word-break: break-all; display: none; white-space: pre-wrap; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid #eef0f3; vertical-align: top; }
+    th { color: #8a8f99; font-weight: 500; white-space: nowrap; }
+    .tag { padding: 2px 8px; border-radius: 10px; font-size: 12px; }
+    .active { background: #e8ffea; color: #00a854; }
+    .expired { background: #fff1e9; color: #ff7d00; }
+    .revoked { background: #f2f3f5; color: #8a8f99; }
+    .on { background: #e8ffea; color: #00a854; }
+    .off { background: #f2f3f5; color: #8a8f99; }
+    .mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+    .copyable { cursor: pointer; }
+    .copyable:hover { color: #3370ff; text-decoration: underline; }
+    .pager { display: flex; gap: 10px; align-items: center; margin-top: 14px; font-size: 13px; }
+    .toolbar { display: flex; gap: 10px; align-items: flex-end; margin-bottom: 14px; }
+    .muted { color: #8a8f99; }
+    .modal { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; align-items: center; justify-content: center; z-index: 50; }
+    .modal-box { background: #fff; border-radius: 12px; padding: 22px; width: 520px; max-width: 92vw; max-height: 86vh; overflow: auto; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
+    .modal-title { font-size: 16px; font-weight: 600; margin-bottom: 14px; }
+    .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; }
+    .f-full { width: 100%; }
+    .edit-err { margin-top: 12px; padding: 10px 12px; background: #fff0f0; border: 1px solid #ffccc7; border-radius: 6px; font-size: 13px; display: none; }
+    .view { display: none; }
+    .view.active { display: block; }
+    .side-foot { margin-top: 22px; padding: 12px 12px 0; border-top: 1px solid #eef0f3; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+    .who-row { display: flex; align-items: center; gap: 8px; }
+    .who-avatar {
+      width: 26px; height: 26px; border-radius: 50%; background: #3370ff; color: #fff;
+      font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: center; flex: 0 0 26px;
+    }
+    .who-name { font-size: 13px; color: #1f2329; font-weight: 500; word-break: break-all; }
+  </style>
+</head>
+<body>
+<div class="layout">
+
+  <!-- 左侧管理栏 -->
+  <aside class="side">
+    <div class="logo">管理控制台</div>
+    <a class="nav-item" id="nav-tools" onclick="switchView('tools')">Tools 管理</a>
+    <a class="nav-item" id="nav-prompts" onclick="switchView('prompts')">Prompts 管理</a>
+    <div class="nav-sep"></div>
+    <a class="nav-item active" id="nav-users" onclick="switchView('users')">用户管理</a>
+    <a class="nav-item" id="nav-assets" onclick="switchView('assets')">素材库管理</a>
+    <div class="side-foot">
+      <div class="who-row">
+        <span id="whoAvatar" class="who-avatar">S</span>
+        <span id="who" class="who-name">正在读取账号…</span>
+      </div>
+      <button class="ghost sm" onclick="logout()">退出登录</button>
+    </div>
+  </aside>
+
+  <main class="main">
+
+    <!-- ============ 视图 1：用户管理（原有 token 功能） ============ -->
+    <div class="view active" id="view-users">
+      <h1>用户管理</h1>
+      <div class="sub">生成 61 位 token · 绑定 UserId（唯一）· 带有效期 · 支持编辑 · 列表 20 条/页分页</div>
+
+      <div class="card">
+        <div class="row">
+          <div>
+            <label>UserId</label>
+            <input id="uid" class="f-name" placeholder="例如：user_10086（UserId 1 已保留给管理员）" />
+          </div>
+          <div>
+            <label>有效期(天)</label>
+            <input id="days" class="f-days" type="number" value="30" min="1" />
+          </div>
+          <div>
+            <label>备注 (可选)</label>
+            <input id="note" class="f-note" placeholder="可选说明" />
+          </div>
+          <button onclick="genToken()">生成 Token</button>
+        </div>
+        <div id="result" class="result"></div>
+      </div>
+
+      <div class="card">
+        <div class="toolbar">
+          <div>
+            <label>按 UserId 搜索</label>
+            <input id="quid" class="f-name" placeholder="留空=全部" onkeydown="if(event.key==='Enter')load(1)" />
+          </div>
+          <button class="ghost" onclick="load(1)">查询</button>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th><th>UserId</th><th>Token</th><th>创建时间</th>
+              <th>有效期至</th><th>状态</th><th>备注</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+        </table>
+        <div class="pager">
+          <button class="ghost sm" onclick="goPrev()">上一页</button>
+          <span id="pageinfo" class="muted"></span>
+          <button class="ghost sm" onclick="goNext()">下一页</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 视图 2：Tools 管理 ============ -->
+    <div class="view" id="view-tools">
+      <h1>Tools 管理</h1>
+      <div class="sub">注册自定义工具（远程 HTTP 调用）· 支持测试执行 · 名称唯一 · 列表 20 条/页分页 · 内置接口（FastAPI）也在本页统一启停与授权</div>
+
+      <div class="card">
+        <div class="modal-title" id="toolFormTitle">注册新工具</div>
+        <div class="row">
+          <div>
+            <label>名称（唯一）</label>
+            <input id="t_name" class="f-name" placeholder="例如：query_user_info" />
+          </div>
+          <div>
+            <label>方法</label>
+            <select id="t_method" style="width:100px;">
+              <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option>
+            </select>
+          </div>
+          <div>
+            <label>启用</label>
+            <select id="t_enabled" style="width:90px;">
+              <option value="1">启用</option><option value="0">禁用</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:10px;">
+          <label>URL</label>
+          <input id="t_url" class="f-url" placeholder="https://api.example.com/xxx" />
+        </div>
+        <div style="margin-top:10px;">
+          <label>描述</label>
+          <input id="t_desc" class="f-full" placeholder="这个工具做什么" />
+        </div>
+        <div style="margin-top:10px;">
+          <label>Headers（JSON，可选）</label>
+          <textarea id="t_headers" class="f-full" style="min-height:52px;" placeholder='{"Authorization":"Bearer xxx"}'></textarea>
+        </div>
+        <div style="margin-top:10px;">
+          <label>Body（POST/PUT/PATCH 请求体，可选）</label>
+          <textarea id="t_body" class="f-full" style="min-height:52px;" placeholder='{"id": 123}'></textarea>
+        </div>
+        <div id="toolErr" class="edit-err"></div>
+        <div style="margin-top:14px; display:flex; gap:10px;">
+          <button id="toolSubmit" onclick="saveTool()">注册</button>
+          <button class="ghost" id="toolCancel" onclick="resetToolForm()" style="display:none;">取消编辑</button>
+          <button class="ghost" id="toolVerify" onclick="verifyEditingTool()" style="display:none;">验证接口</button>
+        </div>
+        <div id="toolTestResult" class="result"></div>
+      </div>
+
+      <div class="card">
+        <div class="toolbar">
+          <div>
+            <label>按名称搜索</label>
+            <input id="t_qname" class="f-name" placeholder="留空=全部" onkeydown="if(event.key==='Enter')loadTools(1)" />
+          </div>
+          <button class="ghost" onclick="loadTools(1)">查询</button>
+        </div>
+        <table>
+          <thead>
+            <tr><th>ID</th><th>名称</th><th>方法</th><th>URL</th><th>描述</th><th>状态</th><th>操作</th></tr>
+          </thead>
+          <tbody id="toolsTbody"></tbody>
+        </table>
+        <div class="pager">
+          <button class="ghost sm" onclick="toolsPrev()">上一页</button>
+          <span id="toolsPageInfo" class="muted"></span>
+          <button class="ghost sm" onclick="toolsNext()">下一页</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 视图 3：Prompts 管理 ============ -->
+    <div class="view" id="view-prompts">
+      <h1>Prompts 管理</h1>
+      <div class="sub">注册 prompt 模板（支持 {{变量}} 占位）· 支持渲染预览 · 名称唯一 · 列表 20 条/页分页 · 勾选「暴露给 MCP」后客户端 prompts/list 可见（改完即时生效，无需重启）</div>
+
+      <div class="card">
+        <div class="modal-title" id="promptFormTitle">注册新 Prompt</div>
+        <div class="row">
+          <div>
+            <label>名称（唯一）</label>
+            <input id="p_name" class="f-name" placeholder="例如：summarize_user" />
+          </div>
+        </div>
+        <div style="margin-top:10px;">
+          <label>描述</label>
+          <input id="p_desc" class="f-full" placeholder="这个 prompt 做什么" />
+        </div>
+        <div style="margin-top:10px;">
+          <label>模板（用 {{变量名}} 作占位符）</label>
+          <textarea id="p_template" class="f-full" style="min-height:110px;" placeholder="请总结用户 {{user_id}} 最近 30 天的行为，输出中文摘要。"></textarea>
+        </div>
+        <div style="margin-top:12px; padding:10px 12px; border:1px solid #e5e7eb; border-radius:8px; background:#fafafa;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin:0;">
+            <input type="checkbox" id="p_expose" style="width:auto; margin:0;" onchange="syncExposeHint()" />
+            <span>暴露给 MCP（客户端 <code>prompts/list</code> 里能看到这条，改完即时生效）</span>
+          </label>
+          <div id="exposeHint" class="muted" style="font-size:12px; margin-top:6px;">默认不暴露，只在后台可见。</div>
+        </div>
+        <div id="promptErr" class="edit-err"></div>
+        <div style="margin-top:14px; display:flex; gap:10px;">
+          <button id="promptSubmit" onclick="savePrompt()">注册</button>
+          <button class="ghost" id="promptCancel" onclick="resetPromptForm()" style="display:none;">取消编辑</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="toolbar">
+          <div>
+            <label>按名称搜索</label>
+            <input id="p_qname" class="f-name" placeholder="留空=全部" onkeydown="if(event.key==='Enter')loadPrompts(1)" />
+          </div>
+          <button class="ghost" onclick="loadPrompts(1)">查询</button>
+        </div>
+        <table>
+          <thead>
+            <tr><th>ID</th><th>名称</th><th>MCP</th><th>描述</th><th>模板预览</th><th>操作</th></tr>
+          </thead>
+          <tbody id="promptsTbody"></tbody>
+        </table>
+        <div class="pager">
+          <button class="ghost sm" onclick="promptsPrev()">上一页</button>
+          <span id="promptsPageInfo" class="muted"></span>
+          <button class="ghost sm" onclick="promptsNext()">下一页</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 视图 4：素材库管理 ============ -->
+    <div class="view" id="view-assets">
+      <h1>素材库管理</h1>
+      <div class="sub">上传文件 / 收录链接 · 自动抓取网页正文、提取文件文本入库（txt/md/csv/json/html/docx）· AI 可直接读取 · 20 条/页分页</div>
+
+      <div class="card">
+        <div class="modal-title">上传文件</div>
+        <div class="row">
+          <div>
+            <label>选择文件</label>
+            <input id="a_file" type="file" />
+          </div>
+          <div>
+            <label>显示名称（可选）</label>
+            <input id="a_name" class="f-name" placeholder="留空则用原文件名" />
+          </div>
+          <button id="a_uploadBtn" onclick="uploadAsset()">上传</button>
+        </div>
+        <div id="assetUploadResult" class="result"></div>
+      </div>
+
+      <div class="card">
+        <div class="modal-title">添加网站链接</div>
+        <div class="row">
+          <div>
+            <label>名称</label>
+            <input id="a_linkName" class="f-name" placeholder="例如：官网 / 帮助文档" />
+          </div>
+          <div>
+            <label>URL</label>
+            <input id="a_linkUrl" class="f-url" placeholder="https://example.com" />
+          </div>
+          <button onclick="addLink()">添加链接</button>
+        </div>
+        <div id="assetLinkResult" class="result"></div>
+      </div>
+
+      <div class="card">
+        <div class="toolbar">
+          <div>
+            <label>按名称搜索</label>
+            <input id="a_qname" class="f-name" placeholder="留空=全部" onkeydown="if(event.key==='Enter')loadAssets(1)" />
+          </div>
+          <div>
+            <label>类型</label>
+            <select id="a_qtype" style="width:110px;" onchange="loadAssets(1)">
+              <option value="">全部</option>
+              <option value="file">文件</option>
+              <option value="link">链接</option>
+            </select>
+          </div>
+          <button class="ghost" onclick="loadAssets(1)">查询</button>
+        </div>
+        <table>
+          <thead>
+            <tr><th>ID</th><th>类型</th><th>名称</th><th>地址</th><th>大小</th><th>添加时间</th><th>操作</th></tr>
+          </thead>
+          <tbody id="assetsTbody"></tbody>
+        </table>
+        <div class="pager">
+          <button class="ghost sm" onclick="assetsPrev()">上一页</button>
+          <span id="assetsPageInfo" class="muted"></span>
+          <button class="ghost sm" onclick="assetsNext()">下一页</button>
+        </div>
+      </div>
+    </div>
+
+  </main>
+</div>
+
+<!-- 编辑记录弹窗（用户管理） -->
+<div id="editModal" class="modal" onclick="if(event.target===this)closeModal()">
+  <div class="modal-box">
+    <div class="modal-title">编辑记录（智能修改）</div>
+    <div class="row">
+      <div>
+        <label>UserId（唯一）</label>
+        <input id="e_uid" class="f-name" placeholder="例如：user_10086" />
+      </div>
+      <div>
+        <label>有效期(天)</label>
+        <input id="e_days" class="f-days" type="number" value="30" min="1" />
+      </div>
+    </div>
+    <div style="margin-top:10px;">
+      <label>备注（智能修改，可留空）</label>
+      <input id="e_note" class="f-full" placeholder="智能修改备注" />
+    </div>
+    <div id="editErr" class="edit-err"></div>
+    <div class="modal-actions">
+      <button class="ghost" onclick="closeModal()">取消</button>
+      <button onclick="saveEdit()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- Prompt 渲染预览弹窗 -->
+<div id="renderModal" class="modal" onclick="if(event.target===this)closeRender()">
+  <div class="modal-box">
+    <div class="modal-title" id="renderTitle">渲染预览</div>
+    <div style="margin-bottom:10px;">
+      <label>变量（JSON，如 {"user_id":"12"}）</label>
+      <textarea id="renderVars" class="f-full" style="min-height:64px;" placeholder='{"user_id": "12"}'></textarea>
+    </div>
+    <button onclick="doRender()">渲染</button>
+    <div id="renderErr" class="edit-err"></div>
+    <div style="margin-top:12px;">
+      <label>渲染结果</label>
+      <div id="renderOut" class="result" style="display:block; margin-top:0;"></div>
+    </div>
+    <div class="modal-actions">
+      <button class="ghost" onclick="closeRender()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 素材内容查看弹窗 -->
+<div id="contentModal" class="modal" onclick="if(event.target===this)closeContent()">
+  <div class="modal-box" style="width:760px; max-width:94vw;">
+    <div class="modal-title" id="contentTitle">素材内容</div>
+    <div id="contentMeta" class="muted" style="font-size:12px; margin-bottom:8px;"></div>
+    <div id="contentOut" class="result" style="display:block; margin-top:0; max-height:420px; overflow:auto; white-space:pre-wrap; font-size:12px; line-height:1.7;"></div>
+    <div class="modal-actions">
+      <button class="ghost" onclick="closeContent()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- Token 授权弹窗（管理员按 token 给接口授权） -->
+<div id="grantsModal" class="modal" onclick="if(event.target===this)closeGrants()">
+  <div class="modal-box" style="width:640px; max-width:94vw;">
+    <div class="modal-title">接口授权</div>
+    <div id="grantsMeta" class="muted" style="font-size:12px; margin-bottom:12px; word-break:break-all;"></div>
+    <div class="muted" style="font-size:12px; margin-bottom:8px;">默认全部拒绝，勾选即授权（未列出的已禁用 tools 不可授权）。</div>
+    <div id="grantsList"></div>
+    <div id="grantsErr" class="edit-err"></div>
+    <div class="modal-actions">
+      <button class="ghost" onclick="closeGrants()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 操作日志弹窗（按 UserId 查看工具调用记录，带分页） -->
+<div id="logsModal" class="modal" onclick="if(event.target===this)closeLogs()">
+  <div class="modal-box" style="width:760px; max-width:94vw;">
+    <div class="modal-title">操作日志</div>
+    <div id="logsMeta" class="muted" style="font-size:12px; margin-bottom:12px;"></div>
+    <table>
+      <thead>
+        <tr><th>时间</th><th>UserId</th><th>备注</th><th>工具</th><th>结果</th></tr>
+      </thead>
+      <tbody id="logsBody"></tbody>
+    </table>
+    <div class="pager">
+      <button class="sm ghost" onclick="logsGo(-1)">上一页</button>
+      <span id="logsPageInfo"></span>
+      <button class="sm ghost" onclick="logsGo(1)">下一页</button>
+    </div>
+    <div id="logsErr" class="edit-err"></div>
+    <div class="modal-actions">
+      <button class="ghost" onclick="closeLogs()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  /* ================= 登录态 ================= */
+  const _rawFetch = window.fetch.bind(window);
+  window.fetch = async (...args) => {
+    const resp = await _rawFetch(...args);
+    const u = String(args[0] || "");
+    if (resp.status === 401 && !u.includes("/api/login")) { location.href = "/login"; }
+    return resp;
+  };
+  async function logout() {
+    if (!confirm("确认退出登录？")) return;
+    try { await fetch("/api/logout", { method: "POST" }); } catch (e) {}
+    location.href = "/login";
+  }
+  fetch("/api/me").then(r => r.ok ? r.json() : null).then(d => {
+    const who = document.getElementById("who");
+    const av = document.getElementById("whoAvatar");
+    if (d && d.username) {
+      who.textContent = d.username + (d.id ? " · ID " + d.id : "");
+      av.textContent = String(d.username).charAt(0).toUpperCase();
+      who.title = "角色：" + (d.role || "admin");
+    } else {
+      who.textContent = "未登录";
+      av.style.background = "#c9cdd4";
+    }
+  }).catch(() => {
+    document.getElementById("who").textContent = "未登录";
+  });
+
+  /* ================= 视图切换 ================= */
+  const VIEWS = ["users", "tools", "prompts", "assets"];
+  function switchView(v) {
+    VIEWS.forEach(x => {
+      document.getElementById("view-" + x).classList.toggle("active", x === v);
+      document.getElementById("nav-" + x).classList.toggle("active", x === v);
+    });
+    // 地址栏同步：#users / #tools / #prompts / #assets，刷新后停留在当前栏
+    try { history.replaceState(null, "", "#" + v); } catch (e) { location.hash = v; }
+    if (v === "users") load(1);
+    if (v === "tools") loadTools(curToolsPage);
+    if (v === "prompts") loadPrompts(curPromptsPage);
+    if (v === "assets") loadAssets(curAssetsPage);
+  }
+
+  function errText(data) {
+    const d = data && data.detail;
+    if (!d) return "未知错误";
+    if (typeof d === "string") return d;
+    if (Array.isArray(d)) return d.map(e => (e && e.msg) ? e.msg : JSON.stringify(e)).join("；");
+    if (typeof d === "object") return JSON.stringify(d);
+    return String(d);
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  /* ================= 用户管理 ================= */
+  const API = "/api/tokens";
+  let curPage = 1, curPageSize = 20, curTotalPages = 0;
+
+  async function genToken() {
+    const uid = document.getElementById("uid").value.trim();
+    const days = parseInt(document.getElementById("days").value || "30", 10);
+    const note = document.getElementById("note").value.trim();
+    const box = document.getElementById("result");
+    if (!uid) { box.style.display = "block"; box.textContent = "请填写 UserId"; return; }
+    const resp = await fetch(API, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_id: uid, expires_in_days: days, note }),
+    });
+    let data = {};
+    try { data = await resp.json(); } catch (e) { data = {}; }
+    if (!resp.ok) { box.style.display = "block"; box.textContent = "错误：" + errText(data); return; }
+    box.style.display = "block";
+    box.innerHTML = `<b>已生成：</b> ${escapeHtml(data.user_id)}　<b>有效期至：</b> ${data.expires_at}<br>` +
+                   `<span class="mono">${data.token}</span> ` +
+                   `<button class="sm" onclick="copy('${data.token}')">复制</button>`;
+    load(1);
+  }
+
+  function copy(t) {
+    navigator.clipboard.writeText(t).then(() => alert("已复制 token"));
+  }
+
+  async function load(page) {
+    curPage = page;
+    const uid = document.getElementById("quid").value.trim();
+    const url = `${API}?page=${page}&page_size=${curPageSize}` + (uid ? `&user_id=${encodeURIComponent(uid)}` : "");
+    const resp = await fetch(url);
+    const data = await resp.json();
+    curTotalPages = data.total_pages;
+    const tb = document.getElementById("tbody");
+    tb.innerHTML = "";
+    if (!data.items.length) {
+      tb.innerHTML = `<tr><td colspan="8" class="muted">暂无数据</td></tr>`;
+    } else {
+      data.items.forEach(it => {
+        const cls = it.status === "active" ? "active" : (it.status === "expired" ? "expired" : "revoked");
+        const tr = document.createElement("tr");
+        tr.innerHTML =
+          `<td>${it.id}</td>` +
+          `<td>${escapeHtml(it.user_id)}</td>` +
+          `<td class="mono copyable" title="点击复制完整 token" onclick="copy('${it.token}')">${it.token.slice(0,16)}…</td>` +
+          `<td>${it.created_at}</td>` +
+          `<td>${it.expires_at}</td>` +
+          `<td><span class="tag ${cls}">${it.status}</span></td>` +
+          `<td>${escapeHtml(it.note || "")}</td>` +
+          `<td>
+             <button class="sm ghost" onclick="editRec('${it.token}')">编辑</button>
+             <button class="sm ghost" onclick="openGrants('${it.token}')">授权</button>
+             <button class="sm ghost" onclick="openLogs('${encodeURIComponent(it.user_id)}')">日志</button>
+             <button class="sm ghost" onclick="revoke('${it.token}')">撤销</button>
+           </td>`;
+        tb.appendChild(tr);
+      });
+    }
+    document.getElementById("pageinfo").textContent =
+      `第 ${data.page} / ${data.total_pages || 1} 页　共 ${data.total} 条`;
+  }
+
+  function goPrev() { if (curPage > 1) load(curPage - 1); }
+  function goNext() { if (curPage < curTotalPages) load(curPage + 1); }
+
+  async function revoke(token) {
+    if (!confirm("确认撤销该 token？")) return;
+    const resp = await fetch(API + "/" + token, { method: "DELETE" });
+    if (resp.ok) load(curPage); else alert("撤销失败");
+  }
+
+  let editToken = "";
+  async function editRec(token) {
+    editToken = token;
+    const resp = await fetch(API + "/" + token);
+    const d = await resp.json();
+    document.getElementById("e_uid").value = d.user_id || "";
+    document.getElementById("e_note").value = d.note || "";
+    const exp = new Date((d.expires_at || "").replace(" ", "T"));
+    const days = isNaN(exp) ? 30 : Math.max(1, Math.ceil((exp - new Date()) / 86400000));
+    document.getElementById("e_days").value = days;
+    document.getElementById("editErr").style.display = "none";
+    document.getElementById("editModal").style.display = "flex";
+  }
+  function closeModal() { document.getElementById("editModal").style.display = "none"; }
+
+  async function saveEdit() {
+    const uid = document.getElementById("e_uid").value.trim();
+    const days = parseInt(document.getElementById("e_days").value || "30", 10);
+    const note = document.getElementById("e_note").value;
+    const err = document.getElementById("editErr");
+    if (!uid) { err.style.display = "block"; err.textContent = "UserId 不能为空"; return; }
+    const resp = await fetch(API + "/" + editToken, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_id: uid, expires_in_days: days, note }),
+    });
+    let data = {};
+    try { data = await resp.json(); } catch (e) { data = {}; }
+    if (!resp.ok) { err.style.display = "block"; err.textContent = "错误：" + errText(data); return; }
+    closeModal();
+    load(curPage);
+  }
+
+  /* ================= Token 授权（管理员按 token 给接口授权） ================= */
+  let grantsToken = "";
+  async function openGrants(token) {
+    grantsToken = token;
+    const err = document.getElementById("grantsErr");
+    err.style.display = "none";
+    document.getElementById("grantsList").innerHTML = "加载中…";
+    document.getElementById("grantsModal").style.display = "flex";
+    const resp = await fetch(`${API}/${token}/grants`);
+    let data = {};
+    try { data = await resp.json(); } catch (e) { data = {}; }
+    if (!resp.ok) {
+      document.getElementById("grantsList").innerHTML = "";
+      err.style.display = "block"; err.textContent = "错误：" + errText(data);
+      return;
+    }
+    document.getElementById("grantsMeta").textContent =
+      `UserId：${data.user_id}　Token：${token.slice(0, 20)}…`;
+    const box = document.getElementById("grantsList");
+    box.innerHTML = "";
+    if (!data.interfaces.length) {
+      box.innerHTML = `<div class="muted">暂无可授权接口，请先在「Tools 管理」注册并启用工具</div>`;
+      return;
+    }
+    data.interfaces.forEach(it => {
+      const row = document.createElement("label");
+      row.style.cssText = "display:flex; align-items:center; gap:10px; padding:8px 6px; border-bottom:1px solid #eef0f3; cursor:pointer; font-size:13px;";
+      row.innerHTML =
+        `<input type="checkbox" ${it.granted ? "checked" : ""}
+           onchange="toggleGrant('${it.name.replace(/'/g, "\\'")}', this.checked)" />` +
+        `<span class="mono">${escapeHtml(it.name)}</span>` +
+        (it.builtin ? `<span class="tag off">内置</span>` : `<span class="tag on">tools</span>`) +
+        (it.granted ? `<span class="muted" style="margin-left:auto; font-size:12px;">${it.granted_at}</span>` : "");
+      box.appendChild(row);
+    });
+  }
+
+  async function toggleGrant(interfaceName, allow) {
+    const err = document.getElementById("grantsErr");
+    err.style.display = "none";
+    const resp = await fetch(`${API}/${grantsToken}/grants`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ interface: interfaceName, allow }),
+    });
+    if (!resp.ok) {
+      let data = {};
+      try { data = await resp.json(); } catch (e) { data = {}; }
+      err.style.display = "block"; err.textContent = "错误：" + errText(data);
+      openGrants(grantsToken);   // 刷新回真实状态
+    }
+  }
+
+  function closeGrants() { document.getElementById("grantsModal").style.display = "none"; }
+
+  /* ================= 操作日志（按 UserId 分页查看工具调用） ================= */
+  let logsUid = "", logsPageNo = 1, logsTotalPages = 1;
+  const LOGS_SIZE = 10;
+
+  async function openLogs(uidEncoded) {
+    logsUid = decodeURIComponent(uidEncoded);
+    logsPageNo = 1;
+    const err = document.getElementById("logsErr");
+    err.style.display = "none";
+    document.getElementById("logsMeta").textContent = "UserId：" + logsUid + "（最近调用在前，10 条/页）";
+    document.getElementById("logsBody").innerHTML = `<tr><td colspan="5" class="muted">加载中…</td></tr>`;
+    document.getElementById("logsModal").style.display = "flex";
+    await loadLogs();
+  }
+  function closeLogs() { document.getElementById("logsModal").style.display = "none"; }
+  function logsGo(delta) {
+    const next = logsPageNo + delta;
+    if (next < 1 || next > logsTotalPages) return;
+    logsPageNo = next;
+    loadLogs();
+  }
+  async function loadLogs() {
+    const err = document.getElementById("logsErr");
+    err.style.display = "none";
+    try {
+      const resp = await fetch(
+        `/api/call-logs?user_id=${encodeURIComponent(logsUid)}&page=${logsPageNo}&page_size=${LOGS_SIZE}`);
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(errText(data));
+      logsTotalPages = data.total_pages || 1;
+      const tb = document.getElementById("logsBody");
+      tb.innerHTML = "";
+      if (!data.items.length) {
+        tb.innerHTML = `<tr><td colspan="5" class="muted">暂无调用记录</td></tr>`;
+      } else {
+        data.items.forEach(it => {
+          const tr = document.createElement("tr");
+          const okTag = it.ok
+            ? `<span class="tag on">成功</span>`
+            : `<span class="tag off">失败</span>`;
+          tr.innerHTML =
+            `<td>${it.created_at}</td>` +
+            `<td>${escapeHtml(it.user_id)}</td>` +
+            `<td>${escapeHtml(it.note || "")}</td>` +
+            `<td class="mono">${escapeHtml(it.tool)}</td>` +
+            `<td>${okTag}</td>`;
+          tb.appendChild(tr);
+        });
+      }
+      document.getElementById("logsPageInfo").textContent =
+        `第 ${data.page} / ${logsTotalPages} 页　共 ${data.total} 条`;
+    } catch (e) {
+      err.style.display = "block"; err.textContent = "错误：" + e.message;
+    }
+  }
+
+  /* ================= Tools 管理 ================= */
+  const TOOLS_API = "/api/tools";
+  let curToolsPage = 1, toolsTotalPages = 0, editingToolId = null;
+
+  async function saveTool() {
+    const err = document.getElementById("toolErr");
+    err.style.display = "none";
+    const payload = {
+      name: document.getElementById("t_name").value.trim(),
+      method: document.getElementById("t_method").value,
+      url: document.getElementById("t_url").value.trim(),
+      description: document.getElementById("t_desc").value,
+      headers: document.getElementById("t_headers").value,
+      body: document.getElementById("t_body").value,
+      enabled: document.getElementById("t_enabled").value === "1",
+    };
+    const resp = await fetch(
+      editingToolId ? TOOLS_API + "/" + editingToolId : TOOLS_API,
+      { method: editingToolId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    let data = {};
+    try { data = await resp.json(); } catch (e) { data = {}; }
+    if (!resp.ok) { err.style.display = "block"; err.textContent = "错误：" + errText(data); return; }
+    resetToolForm();
+    loadTools(1);
+  }
+
+  function resetToolForm() {
+    editingToolId = null;
+    ["t_name","t_url","t_desc","t_headers","t_body"].forEach(id => document.getElementById(id).value = "");
+    document.getElementById("t_method").value = "GET";
+    document.getElementById("t_enabled").value = "1";
+    document.getElementById("toolFormTitle").textContent = "注册新工具";
+    document.getElementById("toolSubmit").textContent = "注册";
+    document.getElementById("toolCancel").style.display = "none";
+    document.getElementById("toolVerify").style.display = "none";
+    document.getElementById("toolErr").style.display = "none";
+    document.getElementById("toolTestResult").style.display = "none";
+  }
+
+  async function editTool(id) {
+    const resp = await fetch(TOOLS_API + "/" + id);
+    const d = await resp.json();
+    editingToolId = id;
+    document.getElementById("t_name").value = d.name || "";
+    document.getElementById("t_method").value = d.method || "GET";
+    document.getElementById("t_url").value = d.url || "";
+    document.getElementById("t_desc").value = d.description || "";
+    document.getElementById("t_headers").value = d.headers || "";
+    document.getElementById("t_body").value = d.body || "";
+    document.getElementById("t_enabled").value = d.enabled ? "1" : "0";
+    document.getElementById("toolFormTitle").textContent = `编辑工具 #${id}`;
+    document.getElementById("toolSubmit").textContent = "保存修改";
+    document.getElementById("toolCancel").style.display = "inline-block";
+    document.getElementById("toolVerify").style.display = "inline-block";
+    document.getElementById("toolErr").style.display = "none";
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function deleteTool(id) {
+    if (!confirm("确认删除该工具？删除后不可恢复。")) return;
+    const resp = await fetch(TOOLS_API + "/" + id, { method: "DELETE" });
+    if (resp.ok) loadTools(curToolsPage); else alert("删除失败");
+  }
+
+  async function testTool(id) {
+    const box = document.getElementById("toolTestResult");
+    box.style.display = "block";
+    box.textContent = "请求中…";
+    const resp = await fetch(`${TOOLS_API}/${id}/test`, { method: "POST" });
+    let data = {};
+    try { data = await resp.json(); } catch (e) { data = {}; }
+    if (!resp.ok) { box.textContent = "错误：" + errText(data); return; }
+    box.textContent = `HTTP ${data.status}\n` + (data.body || "(空响应)");
+  }
+
+  /* 验证接口：内置接口跑「注册/启用/路由 + 样例真实调用」；远程工具退化为 HTTP 测试 */
+  function renderVerifyResult(data) {
+    const box = document.getElementById("toolTestResult");
+    box.style.display = "block";
+    const parts = (data.checks || []).map(c => {
+      let s = `${c.ok ? "✓" : "✗"} ${c.name}${c.detail ? "　— " + c.detail : ""}`;
+      if (c.response) s += `\n    ↳ 接口返回：\n` + c.response.split("\n").map(l => "    " + l).join("\n");
+      return s;
+    });
+    box.textContent =
+      `${data.ok ? "✅ 验证通过" : "❌ 验证未通过"}（${data.kind === "builtin" ? "内置接口" : "远程工具"}）\n` +
+      parts.join("\n");
+  }
+
+  async function verifyTool(id) {
+    const box = document.getElementById("toolTestResult");
+    box.style.display = "block";
+    box.textContent = "验证中…";
+    const resp = await fetch(`${TOOLS_API}/${id}/verify`, { method: "POST" });
+    let data = {};
+    try { data = await resp.json(); } catch (e) { data = {}; }
+    if (!resp.ok) { box.textContent = "错误：" + errText(data); return; }
+    renderVerifyResult(data);
+  }
+
+  function verifyEditingTool() { if (editingToolId) verifyTool(editingToolId); }
+
+  async function loadTools(page) {
+    curToolsPage = page;
+    const name = document.getElementById("t_qname").value.trim();
+    const url = `${TOOLS_API}?page=${page}&page_size=20` + (name ? `&name=${encodeURIComponent(name)}` : "");
+    const data = await (await fetch(url)).json();
+    toolsTotalPages = data.total_pages;
+    const tb = document.getElementById("toolsTbody");
+    tb.innerHTML = "";
+    if (!data.items.length) {
+      tb.innerHTML = `<tr><td colspan="7" class="muted">暂无数据</td></tr>`;
+    } else {
+      data.items.forEach(t => {
+        const tr = document.createElement("tr");
+        const badge = t.builtin ? ` <span class="tag off" title="FastAPI 内置接口，不可删除">内置</span>` : "";
+        const delBtn = t.builtin
+          ? `<span class="muted" style="font-size:12px;">不可删</span>`
+          : `<button class="sm danger" onclick="deleteTool(${t.id})">删除</button>`;
+        tr.innerHTML =
+          `<td>${t.id}</td>` +
+          `<td>${escapeHtml(t.name)}${badge}</td>` +
+          `<td>${t.method}</td>` +
+          `<td class="mono" style="max-width:260px; word-break:break-all;">${escapeHtml(t.url)}</td>` +
+          `<td>${escapeHtml(t.description || "")}</td>` +
+          `<td><span class="tag ${t.enabled ? "on" : "off"}">${t.enabled ? "启用" : "禁用"}</span></td>` +
+          `<td>
+             ${t.builtin
+               ? `<button class="sm ghost" onclick="verifyTool(${t.id})">验证</button>`
+               : `<button class="sm ghost" onclick="testTool(${t.id})">测试</button>`}
+             <button class="sm ghost" onclick="editTool(${t.id})">编辑</button>
+             ${delBtn}
+           </td>`;
+        tb.appendChild(tr);
+      });
+    }
+    document.getElementById("toolsPageInfo").textContent =
+      `第 ${data.page} / ${data.total_pages || 1} 页　共 ${data.total} 条`;
+  }
+  function toolsPrev() { if (curToolsPage > 1) loadTools(curToolsPage - 1); }
+  function toolsNext() { if (curToolsPage < toolsTotalPages) loadTools(curToolsPage + 1); }
+
+  /* ================= Prompts 管理 ================= */
+  const PROMPTS_API = "/api/prompts";
+  let curPromptsPage = 1, promptsTotalPages = 0, editingPromptId = null, renderPromptId = null;
+
+  async function savePrompt() {
+    const err = document.getElementById("promptErr");
+    err.style.display = "none";
+    const payload = {
+      name: document.getElementById("p_name").value.trim(),
+      description: document.getElementById("p_desc").value,
+      template: document.getElementById("p_template").value,
+      expose: document.getElementById("p_expose").checked,
+    };
+    const resp = await fetch(
+      editingPromptId ? PROMPTS_API + "/" + editingPromptId : PROMPTS_API,
+      { method: editingPromptId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    let data = {};
+    try { data = await resp.json(); } catch (e) { data = {}; }
+    if (!resp.ok) { err.style.display = "block"; err.textContent = "错误：" + errText(data); return; }
+    resetPromptForm();
+    loadPrompts(1);
+  }
+
+  function resetPromptForm() {
+    editingPromptId = null;
+    ["p_name","p_desc","p_template"].forEach(id => document.getElementById(id).value = "");
+    const cb = document.getElementById("p_expose");
+    cb.checked = false;
+    cb.disabled = false;
+    syncExposeHint();
+    document.getElementById("promptFormTitle").textContent = "注册新 Prompt";
+    document.getElementById("promptSubmit").textContent = "注册";
+    document.getElementById("promptCancel").style.display = "none";
+    document.getElementById("promptErr").style.display = "none";
+  }
+
+  // 「暴露给 MCP」开关的说明文案：内置项固定暴露，不可关闭
+  function syncExposeHint(builtin) {
+    const cb = document.getElementById("p_expose");
+    const hint = document.getElementById("exposeHint");
+    if (!hint) return;
+    if (builtin || cb.disabled) {
+      hint.textContent = "这是代码内置的提示词，始终暴露给 MCP，开关不可关闭。";
+      return;
+    }
+    hint.textContent = cb.checked
+      ? "已暴露：MCP 的 prompts/list 会返回这条，客户端可直接取用模板。"
+      : "默认不暴露，只在后台可见，MCP 拉不到。";
+  }
+
+  async function editPrompt(id) {
+    const resp = await fetch(PROMPTS_API + "/" + id);
+    const d = await resp.json();
+    editingPromptId = id;
+    document.getElementById("p_name").value = d.name || "";
+    document.getElementById("p_desc").value = d.description || "";
+    document.getElementById("p_template").value = d.template || "";
+    const cb = document.getElementById("p_expose");
+    cb.checked = !!d.mcp_visible;
+    cb.disabled = !!d.builtin;
+    syncExposeHint(d.builtin);
+    document.getElementById("promptFormTitle").textContent = `编辑 Prompt #${id}`;
+    document.getElementById("promptSubmit").textContent = "保存修改";
+    document.getElementById("promptCancel").style.display = "inline-block";
+    document.getElementById("promptErr").style.display = "none";
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function deletePrompt(id) {
+    if (!confirm("确认删除该 prompt？删除后不可恢复。")) return;
+    const resp = await fetch(PROMPTS_API + "/" + id, { method: "DELETE" });
+    if (resp.ok) loadPrompts(curPromptsPage); else alert("删除失败");
+  }
+
+  async function loadPrompts(page) {
+    curPromptsPage = page;
+    const name = document.getElementById("p_qname").value.trim();
+    const url = `${PROMPTS_API}?page=${page}&page_size=20` + (name ? `&name=${encodeURIComponent(name)}` : "");
+    const data = await (await fetch(url)).json();
+    promptsTotalPages = data.total_pages;
+    const tb = document.getElementById("promptsTbody");
+    tb.innerHTML = "";
+    if (!data.items.length) {
+      tb.innerHTML = `<tr><td colspan="6" class="muted">暂无数据</td></tr>`;
+    } else {
+      data.items.forEach(p => {
+        const tr = document.createElement("tr");
+        const badge = p.builtin ? ` <span class="tag off" title="代码内置项：始终暴露给 MCP，不可改名/不可删">内置</span>` : "";
+        const mcpTag = p.mcp_visible
+          ? `<span class="tag on" title="MCP prompts/list 能拉到这条">可见</span>`
+          : `<span class="tag off" title="仅后台可见，MCP 拉不到；编辑时勾选「暴露给 MCP」即可">仅后台</span>`;
+        const delBtn = p.builtin
+          ? `<span class="muted" style="font-size:12px;">不可删</span>`
+          : `<button class="sm danger" onclick="deletePrompt(${p.id})">删除</button>`;
+        tr.innerHTML =
+          `<td>${p.id}</td>` +
+          `<td>${escapeHtml(p.name)}${badge}</td>` +
+          `<td>${mcpTag}</td>` +
+          `<td>${escapeHtml(p.description || "")}</td>` +
+          `<td class="mono muted" style="max-width:280px; word-break:break-all;">${escapeHtml((p.template || "").slice(0, 60))}${(p.template || "").length > 60 ? "…" : ""}</td>` +
+          `<td>
+             <button class="sm ghost" onclick="openRender(${p.id})">预览</button>
+             <button class="sm ghost" onclick="editPrompt(${p.id})">编辑</button>
+             ${delBtn}
+           </td>`;
+        tb.appendChild(tr);
+      });
+    }
+    document.getElementById("promptsPageInfo").textContent =
+      `第 ${data.page} / ${data.total_pages || 1} 页　共 ${data.total} 条`;
+  }
+  function promptsPrev() { if (curPromptsPage > 1) loadPrompts(curPromptsPage - 1); }
+  function promptsNext() { if (curPromptsPage < promptsTotalPages) loadPrompts(curPromptsPage + 1); }
+
+  function openRender(id) {
+    renderPromptId = id;
+    document.getElementById("renderVars").value = "";
+    document.getElementById("renderOut").textContent = "填好变量后点「渲染」";
+    document.getElementById("renderErr").style.display = "none";
+    document.getElementById("renderModal").style.display = "flex";
+  }
+  function closeRender() { document.getElementById("renderModal").style.display = "none"; }
+
+  async function doRender() {
+    const err = document.getElementById("renderErr");
+    const out = document.getElementById("renderOut");
+    err.style.display = "none";
+    let vars = {};
+    const raw = document.getElementById("renderVars").value.trim();
+    if (raw) {
+      try { vars = JSON.parse(raw); }
+      catch (e) { err.style.display = "block"; err.textContent = "变量不是合法 JSON"; return; }
+    }
+    const resp = await fetch(`${PROMPTS_API}/${renderPromptId}/render`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ vars }),
+    });
+    let data = {};
+    try { data = await resp.json(); } catch (e) { data = {}; }
+    if (!resp.ok) { err.style.display = "block"; err.textContent = "错误：" + errText(data); return; }
+    out.textContent = data.rendered + (data.missing && data.missing.length ? `\n\n[未填变量: ${data.missing.join(", ")}]` : "");
+  }
+
+  /* ================= 素材库管理 ================= */
+  const ASSETS_API = "/api/assets";
+  let curAssetsPage = 1, assetsTotalPages = 0;
+
+  async function uploadAsset() {
+    const input = document.getElementById("a_file");
+    const box = document.getElementById("assetUploadResult");
+    box.style.display = "block";
+    if (!input.files.length) { box.textContent = "请先选择文件"; return; }
+    const fd = new FormData();
+    fd.append("file", input.files[0]);
+    fd.append("name", document.getElementById("a_name").value.trim());
+    const btn = document.getElementById("a_uploadBtn");
+    btn.disabled = true; btn.textContent = "上传中…";
+    box.textContent = "上传中…";
+    const resp = await fetch(ASSETS_API + "/upload", { method: "POST", body: fd });
+    btn.disabled = false; btn.textContent = "上传";
+    let data = {};
+    try { data = await resp.json(); } catch (e) { data = {}; }
+    if (!resp.ok) { box.textContent = "错误：" + errText(data); return; }
+    box.innerHTML = `上传成功：<b>${escapeHtml(data.name)}</b>（${data.size_text}）<br>` +
+      `<span class="mono">${location.origin}${data.url}</span> ` +
+      `<button class="sm" onclick="copy('${location.origin}${data.url}')">复制链接</button>`;
+    input.value = "";
+    document.getElementById("a_name").value = "";
+    loadAssets(1);
+  }
+
+  async function addLink() {
+    const box = document.getElementById("assetLinkResult");
+    box.style.display = "block";
+    const name = document.getElementById("a_linkName").value.trim();
+    const url = document.getElementById("a_linkUrl").value.trim();
+    if (!url) { box.textContent = "请填写 URL"; return; }
+    const resp = await fetch(ASSETS_API + "/link", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, url }),
+    });
+    let data = {};
+    try { data = await resp.json(); } catch (e) { data = {}; }
+    if (!resp.ok) { box.textContent = "错误：" + errText(data); return; }
+    box.innerHTML = `已添加链接：<b>${escapeHtml(data.name)}</b>　<span class="mono">${escapeHtml(data.url)}</span>`;
+    document.getElementById("a_linkName").value = "";
+    document.getElementById("a_linkUrl").value = "";
+    loadAssets(1);
+  }
+
+  async function deleteAsset(id) {
+    if (!confirm("确认删除该素材？文件会一并从磁盘删除，不可恢复。")) return;
+    const resp = await fetch(ASSETS_API + "/" + id, { method: "DELETE" });
+    if (resp.ok) loadAssets(curAssetsPage); else alert("删除失败");
+  }
+
+  async function loadAssets(page) {
+    curAssetsPage = page;
+    const name = document.getElementById("a_qname").value.trim();
+    const type = document.getElementById("a_qtype").value;
+    const url = `${ASSETS_API}?page=${page}&page_size=20` +
+      (name ? `&name=${encodeURIComponent(name)}` : "") +
+      (type ? `&type=${type}` : "");
+    const data = await (await fetch(url)).json();
+    assetsTotalPages = data.total_pages;
+    const tb = document.getElementById("assetsTbody");
+    tb.innerHTML = "";
+    if (!data.items.length) {
+      tb.innerHTML = `<tr><td colspan="7" class="muted">暂无数据</td></tr>`;
+    } else {
+      data.items.forEach(a => {
+        const isFile = a.type === "file";
+        const fullUrl = isFile ? location.origin + a.url : a.url;
+        const typeTag = isFile
+          ? `<span class="tag on">文件</span>`
+          : `<span class="tag expired">链接</span>`;
+        let kb = "";
+        if (a.fetch_status && a.fetch_status.startsWith("ok")) {
+          kb = `<br><span class="tag on">已入库 ${a.content_len} 字</span>`;
+        } else if (a.fetch_status && a.fetch_status.startsWith("failed")) {
+          kb = `<br><span class="tag expired" title="${escapeHtml(a.fetch_status)}">未入库</span>`;
+        } else {
+          kb = `<br><span class="tag" style="background:#f2f3f5;color:#86909c;">未抓取</span>`;
+        }
+        const tr = document.createElement("tr");
+        tr.innerHTML =
+          `<td>${a.id}</td>` +
+          `<td>${typeTag}</td>` +
+          `<td>${escapeHtml(a.name)}${a.filename && a.filename !== a.name ? `<br><span class="muted">${escapeHtml(a.filename)}</span>` : ""}${kb}</td>` +
+          `<td class="mono" style="max-width:300px; word-break:break-all;">
+             <a href="${escapeHtml(fullUrl)}" target="_blank" rel="noopener">${escapeHtml(fullUrl)}</a>
+           </td>` +
+          `<td>${isFile ? (a.size_text || "") : "-"}</td>` +
+          `<td>${a.created_at}</td>` +
+          `<td>
+             <button class="sm ghost" onclick="window.open('${escapeHtml(fullUrl)}','_blank')">打开</button>
+             <button class="sm ghost" onclick="fetchAssetContent(${a.id})">抓取</button>
+             <button class="sm ghost" onclick="showAssetContent(${a.id})">内容</button>
+             <button class="sm ghost" onclick="copy('${escapeHtml(fullUrl)}')">复制链接</button>
+             <button class="sm danger" onclick="deleteAsset(${a.id})">删除</button>
+           </td>`;
+        tb.appendChild(tr);
+      });
+    }
+    document.getElementById("assetsPageInfo").textContent =
+      `第 ${data.page} / ${data.total_pages || 1} 页　共 ${data.total} 条`;
+  }
+  function assetsPrev() { if (curAssetsPage > 1) loadAssets(curAssetsPage - 1); }
+  function assetsNext() { if (curAssetsPage < assetsTotalPages) loadAssets(curAssetsPage + 1); }
+
+  /* 素材内容：抓取入库 / 查看全文 */
+  async function fetchAssetContent(id) {
+    const resp = await fetch(`${ASSETS_API}/${id}/fetch`, { method: "POST" });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { alert("抓取失败：" + ((data && data.detail) || "未知错误")); return; }
+    loadAssets(curAssetsPage);
+  }
+  async function showAssetContent(id) {
+    const data = await (await fetch(`${ASSETS_API}/${id}/content`)).json().catch(() => ({}));
+    document.getElementById("contentTitle").textContent = `素材内容 #${id}`;
+    document.getElementById("contentMeta").textContent =
+      `入库字数：${data.content_len || 0}　状态：${data.fetch_status || "未抓取"}　时间：${data.fetched_at || "-"}`;
+    document.getElementById("contentOut").textContent = data.content || "（暂无内容，请先点「抓取」）";
+    document.getElementById("contentModal").style.display = "flex";
+  }
+  function closeContent() { document.getElementById("contentModal").style.display = "none"; }
+
+  /* 初始加载：地址栏有 # 时恢复到对应栏（刷新停在原处），否则默认用户管理 */
+  (function () {
+    const h = (location.hash || "").replace("#", "");
+    switchView(VIEWS.includes(h) ? h : "users");
+  })();
+</script>
+</body>
+</html>
