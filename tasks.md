@@ -12,8 +12,8 @@
 
 ```
 D:\htdocs\AgentAncient\
-├── agent.py                      # FastAPI Agent 入口（单文件），内部拉起 mcp_server.py 子进程
-├── mcp_server.py                 # 通用 MCP Server（单文件）：tools + prompts，可调远程接口
+├── agent.py                      # FastAPI Agent（单文件）：LLM + MCP 工具循环，默认连 token-svc 的 mcp_http.py（HTTP）
+├── deploy\ttguoguo\              # 服务器 Docker 部署（mcp / backend / app 三域名）
 └── token-svc\                    # ★ 当前主要工作：Token 生成与管理系统
     ├── app.py                    # FastAPI 后端（单文件），MySQL 持久化；含 db()/run_sql() 连接层
     ├── db_config.json            # MySQL 凭据（敏感，勿外发勿入库）
@@ -106,7 +106,9 @@ D:\htdocs\AgentAncient\
 1. **start.bat 双击验证**：改动后未重新走一遍双击启动流程，建议回归验证一次
 2. **Redis 集成**：REDIS_URL 已就绪但未接入，可考虑 token 会话 / 授权缓存迁移到 Redis
 3. **PDF 素材提取**：当前不支持 PDF，需先转 docx/txt，可后续接 pdf 文本提取
-4. **agent.py / mcp_server.py 与 token-svc 的打通**：agent 入口尚未接入 token 鉴权体系
+4. ~~**agent.py 与 token-svc 的打通**~~：已完成（2026-10-31）。agent.py 默认 `MCP_MODE=http` 连
+   `mcp.zs-sy.com/mcp`，token 决定数据归属，工具自动展开为 kb_*，调用写 `call_logs`。
+   原 `mcp_server.py`（stdio 通用 HTTP 工具集）已删除；如需回退用 `MCP_MODE=stdio` 并恢复该文件。
 5. **授权粒度细化（可选）**：如需按 token 记录「谁在何时授权」，token_grants 可加操作人字段
 6. `.env`（目录下「。env」文件）内容未纳入本文档，接手后自行查看敏感配置
 7. **知识库控制台页面**：`kb_entries` 目前只能经 MCP 读写，管理后台没有入口（见第九节「已知限制」）
@@ -156,6 +158,41 @@ D:\htdocs\AgentAncient\
 > 说明：本节按时间倒序记录「改动 + 验证 + 回滚」，避免接手人重复踩坑。
 > 另注：本文档第一、二节仍写着 `app.py`，实际已拆为 `backendToolLists.py`（:8000 后台+MCP 网关）
 > 与 `interface.py`（:8001 业务接口），线上部署在服务器 `/ttguoguo`（见第十一节的入口表）。
+
+### 2026-10-31　agent.py 改连 token-svc 的 MCP（HTTP 传输 + 多 token 身份）
+
+> 背景：agent.py 原来用 stdio 拉起 `mcp_server.py`（只有 get_json / call_remote_api 两个通用 HTTP 工具），
+> 跟user知识库无关。改连 `token-svc/mcp_http.py` 后，agent 直接拥有 kb_* 全部能力 + 调用审计 + token 级数据隔离。
+
+**改动 1：`token-svc/mcp_http.py` 网关支持多 token**
+- 原来只认单一 `MCP_HTTP_AUTH`，别的 token 一律 401。现改为 `_resolve_token()`：
+  头部 Bearer token 优先作为**身份**；等于静态 AUTH 或经 backend `/api/remote-token-info`
+  校验通过即放行（结果缓存 60 秒），无效/缺失回 401。
+- `_tools_for_client()` 里「token 参数可选」的判定由 `AUTH_AS_TOKEN` 改为 `AUTH`（有鉴权即由头承担）。
+- 效果：每个孩子/使用者用自己的 token 就能连，数据归属由 token 自身决定，不必共用一把主 token。
+
+**改动 2：`agent.py` 传输层重写**
+- `MCP_MODE=http|stdio`（默认 http）；`HTTPMCPClient` 走无状态 POST JSON-RPC，兼容 SSE 回包。
+- `initialize` 的 `instructions` 注入 system prompt（孩子称呼等个性化信息由此生效）。
+- **元工具展开**：服务端只暴露 tool_list / tool_call 时，自动拉 catalog 把 kb_* 展开成真实工具
+  交给模型，调用时经 tool_call 转发——模型一步到位，不用先查清单再执行。
+- token 不硬编码：`MCP_TOKEN` 环境变量 > 同目录 `。env`（已 gitignore）。
+- 工具清单 60 秒缓存 + 启动预热；旧 stdio 客户端保留为 `StdioMCPClient`。
+
+**数据变更**：给新 token（user_id=3，备注「Agent测试」）复制了主 token 的 12 项授权（`token_grants`）。
+注意 user_id=3 与user（user_id=12）数据隔离，用这个 token 的 agent 看不到user的条目。
+
+**验证**（本地 agent :8000 → 线上 mcp.zs-sy.com）：
+- 三身份鉴权：新 token → instructions 认「Agent测试」；主 token → 「user」；无效 token → 401
+- `/tools` 展开出 kb_add / kb_search / kb_list / kb_get / kb_update / kb_delete / kb_stats / kb_classify
+- 「统计并记一道分数错题」→ `used_tools:[kb_stats, kb_add]`，库内 mistake=1、subject=数学
+- 「搜刚才的错题」→ `[kb_search, kb_get]`，正确复述题干与答案
+- `kb_stats` 返回 `user_id=3 / child_name=Agent测试`
+- 线上 `call_logs` 记录到 user_id=3 的 4 次调用（ok=1）；缓存后单轮对话 ~3.2s
+
+**回滚**：`cp /ttguoguo/app/mcp_http.py.bak-20261031223439 /ttguoguo/app/mcp_http.py`
++ `docker compose restart mcp` + `docker exec cr-nginx nginx -s reload`；
+agent 回 stdio：`MCP_MODE=stdio python agent.py`。
 
 ### 2026-10-31　agent.py 升级为最小可用 Agent（LLM + MCP 工具循环）
 

@@ -18,6 +18,7 @@
 #
 # 运行：python mcp_http.py  ->  http://127.0.0.1:8090/mcp
 import os
+import time
 import json
 import urllib.parse
 import uvicorn
@@ -44,7 +45,7 @@ AUTH_AS_TOKEN = AUTH if len(AUTH) == 61 else ""
 def _tools_for_client():
     """工具清单：头部带 token 时把 token 参数标为可选，避免模型重复追问。"""
     tools = json.loads(json.dumps(list(TOOLS.values())))
-    if AUTH_AS_TOKEN:
+    if AUTH:
         for t in tools:
             sch = t.get("inputSchema") or {}
             props = sch.get("properties") or {}
@@ -141,13 +142,31 @@ def dispatch(req, default_token=""):
             "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 
-def _auth_ok(request: Request) -> bool:
-    if not AUTH:
+# token 有效性缓存：token -> 过期时间戳（60 秒），避免每个请求都回查 backend
+_TOKEN_CACHE = {}
+_TOKEN_CACHE_TTL = 60
+
+
+def _token_valid(tok: str) -> bool:
+    """校验 token 是否有效：等于静态 MCP_HTTP_AUTH 直接放行；
+    其余走 backend 白名单接口 /api/remote-token-info（200 即有效，60 秒缓存）。
+    这样每个孩子/每个使用者用自己的 token 就能连，数据归属由 token 自身决定。"""
+    if not tok:
+        return False
+    if AUTH and tok == AUTH:
         return True
-    got = request.headers.get("authorization", "")
-    if got.lower().startswith("bearer "):
-        got = got[7:].strip()
-    return got == AUTH
+    now = time.time()
+    exp = _TOKEN_CACHE.get(tok)
+    if exp and exp > now:
+        return True
+    try:
+        _call_json("GET", "/api/remote-token-info?token=" + urllib.parse.quote(tok))
+    except Exception:
+        return False
+    if len(_TOKEN_CACHE) > 500:            # 简单防止无限增长
+        _TOKEN_CACHE.clear()
+    _TOKEN_CACHE[tok] = now + _TOKEN_CACHE_TTL
+    return True
 
 
 def _bearer_token(request: Request) -> str:
@@ -158,12 +177,27 @@ def _bearer_token(request: Request) -> str:
     return ""
 
 
+def _resolve_token(request: Request) -> str:
+    """返回本次请求的身份 token；返回空串表示拒绝（调用方回 401）。
+    - 未配置 MCP_HTTP_AUTH：本地调试模式，直接用头部 token（可为空）
+    - 已配置：头部 token 优先作为身份（任意有效 token 均可），否则用静态配置值"""
+    got = _bearer_token(request)
+    if not AUTH:
+        return got
+    if not got:
+        return ""
+    if got == AUTH:
+        return AUTH_AS_TOKEN or got
+    return got if _token_valid(got) else ""
+
+
 def _wants_sse(request: Request) -> bool:
     return "text/event-stream" in (request.headers.get("accept") or "")
 
 
 async def _handle_rpc(request: Request) -> Response:
-    if not _auth_ok(request):
+    tok = _resolve_token(request)
+    if AUTH and not tok:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
 
     raw = (await request.body()).decode("utf-8", "replace").strip()
@@ -180,8 +214,7 @@ async def _handle_rpc(request: Request) -> Response:
             status_code=400)
 
     # 批量请求：逐条处理，过滤掉通知（None）
-    header_token = _bearer_token(request)
-    eff_token = AUTH_AS_TOKEN or header_token      # 配置了静态 AUTH 优先，否则用请求头 token
+    eff_token = tok                          # 头部 token 决定身份（已由 _resolve_token 校验）
     if isinstance(payload, list):
         out = [r for r in (dispatch(x, eff_token) for x in payload if isinstance(x, dict)) if r is not None]
         if not out:
