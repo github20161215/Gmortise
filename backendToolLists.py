@@ -328,6 +328,13 @@ def verify_password(password, salt, expected):
 
 def ensure_admin_account(conn):
     """确保管理员账号存在，并固定占用 id=1（用户名唯一）。"""
+    if not ADMIN_USER or not ADMIN_PASS:
+        if run_sql(conn, "SELECT 1 FROM accounts LIMIT 1").fetchone():
+            return
+        raise RuntimeError(
+            "首次启动必须配置 ADMIN_USER 和 ADMIN_PASS；"
+            "请勿在源码中保存默认管理员密码。"
+        )
     row = run_sql(conn, "SELECT id FROM accounts WHERE username=%s", (ADMIN_USER,)).fetchone()
     if row:
         # 已有该账号：若 id 不是 1 且 1 未被占用，则迁移到 1
@@ -395,8 +402,8 @@ app.mount("/files", StaticFiles(directory=UPLOAD_DIR), name="files")
 # ----------------------------------------------------------------------------
 # 登录 / 会话（内存会话表，进程重启后需重新登录）
 # ----------------------------------------------------------------------------
-ADMIN_USER = os.environ.get("ADMIN_USER", "superadminS13")
-ADMIN_PASS = os.environ.get("ADMIN_PASS", "superadminS13")
+ADMIN_USER = os.environ.get("ADMIN_USER", "").strip()
+ADMIN_PASS = os.environ.get("ADMIN_PASS", "").strip()
 SESSION_COOKIE = "sid"
 SESSION_TTL = 8 * 3600          # 8 小时
 SESSIONS = {}                   # sid -> {"exp": ts, "id": 账号ID, "username": 用户名, "role": 角色}
@@ -498,7 +505,7 @@ class TokenCreate(BaseModel):
     note: str = ""
 
 
-RESERVED_USER_IDS = {"1"}       # 预留给系统管理员（accounts.id=1 → superadminS13）
+RESERVED_USER_IDS = {"1"}       # 预留给系统管理员（accounts.id=1）
 
 
 def validate_user_id(user_id: str):
@@ -508,7 +515,7 @@ def validate_user_id(user_id: str):
     if user_id in RESERVED_USER_IDS:
         raise HTTPException(
             status_code=400,
-            detail="UserId「1」已保留给系统管理员 superadminS13，请换一个 UserId",
+            detail="UserId「1」已保留给系统管理员，请换一个 UserId",
         )
     return user_id
 
@@ -636,7 +643,7 @@ def update_token(token: str, req: TokenUpdate):
             conn.close()
             raise HTTPException(
                 status_code=400,
-                detail="UserId「1」已保留给系统管理员 superadminS13，请换一个 UserId",
+                detail="UserId「1」已保留给系统管理员，请换一个 UserId",
             )
         if new_uid != cur_uid:
             exists = run_sql(conn, 
@@ -1469,6 +1476,189 @@ def render_prompt(prompt_id: int, req: PromptRender):
         p["template"],
     )
     return {"rendered": out, "variables": variables, "missing": missing}
+
+
+# ----------------------------------------------------------------------------
+# 管理：知识库（后台视角 = 看/改所有孩子的条目；AI 侧仍是 kb_* 工具）
+# 表 kb_entries 由 interface.py 维护，这里直连同一库读取
+# ----------------------------------------------------------------------------
+KB_LIST_FIELDS = (
+    "k.id,k.user_id,"
+    "(SELECT t.note FROM tokens t WHERE t.user_id=k.user_id ORDER BY t.id DESC LIMIT 1),"
+    "k.kind,k.title,k.subject,k.tags,k.mastered,k.created_at,k.updated_at,"
+    "CHAR_LENGTH(COALESCE(k.content,'')),k.kind_source,k.confidence"
+)
+
+
+def kb_admin_row(r):
+    return {
+        "id": r[0], "user_id": r[1], "child": r[2] or "",
+        "kind": r[3] or "", "title": r[4] or "", "subject": r[5] or "",
+        "tags": r[6] or "", "mastered": 1 if r[7] else 0,
+        "created_at": r[8], "updated_at": r[9],
+        "content_len": int(r[10] or 0), "kind_source": r[11] or "",
+        "confidence": r[12],
+    }
+
+
+class KbAdminEdit(BaseModel):
+    """只更新显式传过来的字段（None = 不动），所以后台可以清空某个字段。"""
+    title: Optional[str] = None
+    content: Optional[str] = None
+    kind: Optional[str] = None
+    subject: Optional[str] = None
+    tags: Optional[str] = None
+    answer: Optional[str] = None
+    analysis: Optional[str] = None
+    mastered: Optional[int] = None
+
+
+@app.get("/api/kbadmin/children")
+def kb_admin_children():
+    """下拉用：每个孩子（token 备注）+ 其条目数。"""
+    conn = db()
+    rows = run_sql(conn,
+        "SELECT t.user_id, COALESCE(t.note,''), "
+        "(SELECT COUNT(*) FROM kb_entries k WHERE k.user_id=t.user_id) "
+        "FROM tokens t WHERE t.status='active' ORDER BY t.id DESC").fetchall()
+    conn.close()
+    seen, out = set(), []
+    for r in rows:
+        if r[0] in seen:
+            continue
+        seen.add(r[0])
+        out.append({"user_id": r[0], "note": r[1], "count": int(r[2] or 0)})
+    return {"items": out}
+
+
+@app.get("/api/kbadmin/summary")
+def kb_admin_summary(user_id: str = ""):
+    """统计卡片：总量 / 知识点 / 错题 / 未掌握。"""
+    conn = db()
+    where, params = "", []
+    if user_id:
+        where, params = " WHERE user_id=%s", [user_id]
+    r = run_sql(conn,
+        "SELECT COUNT(*), "
+        "SUM(kind='knowledge'), SUM(kind='mistake'), SUM(mastered=0) "
+        f"FROM kb_entries{where}", params).fetchone()
+    conn.close()
+    return {
+        "total": int(r[0] or 0),
+        "knowledge": int(r[1] or 0),
+        "mistake": int(r[2] or 0),
+        "unmastered": int(r[3] or 0),
+    }
+
+
+@app.get("/api/kbadmin/entries")
+def kb_admin_list(
+    q: str = Query("", description="关键词：标题/正文/标签/答案/解析"),
+    user_id: str = Query("", description="按孩子过滤"),
+    kind: str = Query("", description="knowledge | mistake"),
+    subject: str = "",
+    mastered: str = Query("", description="1=已掌握 0=未掌握"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+):
+    wheres, params = [], []
+    if user_id:
+        wheres.append("k.user_id=%s")
+        params.append(user_id)
+    if kind in ("knowledge", "mistake"):
+        wheres.append("k.kind=%s")
+        params.append(kind)
+    if subject:
+        wheres.append("k.subject LIKE %s")
+        params.append(f"%{subject}%")
+    if mastered in ("0", "1"):
+        wheres.append("k.mastered=%s")
+        params.append(int(mastered))
+    for t in [x for x in q.split() if x][:6]:
+        wheres.append("(k.title LIKE %s OR k.content LIKE %s OR k.tags LIKE %s "
+                      "OR k.answer LIKE %s OR k.analysis LIKE %s)")
+        params += [f"%{t}%"] * 5
+    where = ("WHERE " + " AND ".join(wheres)) if wheres else ""
+
+    conn = db()
+    try:
+        total = run_sql(conn, f"SELECT COUNT(*) FROM kb_entries k {where}", params).fetchone()[0]
+        rows = run_sql(conn,
+            f"SELECT {KB_LIST_FIELDS} FROM kb_entries k {where} "
+            "ORDER BY k.id DESC LIMIT %s OFFSET %s",
+            params + [page_size, (page - 1) * page_size]).fetchall()
+    except Exception as e:
+        conn.close()
+        # 库里还没有 kb_entries（没任何孩子记过错题）时，页面照样要能打开
+        return {"page": page, "page_size": page_size, "total": 0,
+                "total_pages": 0, "items": [], "notice": f"知识库表暂不可读：{e}"}
+    conn.close()
+    return {
+        "page": page, "page_size": page_size, "total": total,
+        "total_pages": (total + page_size - 1) // page_size if total else 0,
+        "items": [kb_admin_row(r) for r in rows],
+    }
+
+
+@app.get("/api/kbadmin/entries/{entry_id}")
+def kb_admin_get(entry_id: int):
+    conn = db()
+    r = run_sql(conn,
+        "SELECT k.id,k.user_id,"
+        "(SELECT t.note FROM tokens t WHERE t.user_id=k.user_id ORDER BY t.id DESC LIMIT 1),"
+        "k.kind,k.title,k.subject,k.tags,k.mastered,k.created_at,k.updated_at,"
+        "k.content,k.answer,k.analysis,k.kind_source,k.confidence "
+        "FROM kb_entries k WHERE k.id=%s", (entry_id,)).fetchone()
+    conn.close()
+    if not r:
+        raise HTTPException(status_code=404, detail="条目不存在")
+    content = r[10] or ""
+    return {
+        "id": r[0], "user_id": r[1], "child": r[2] or "",
+        "kind": r[3] or "", "title": r[4] or "", "subject": r[5] or "",
+        "tags": r[6] or "", "mastered": 1 if r[7] else 0,
+        "created_at": r[8], "updated_at": r[9],
+        "content": content, "answer": r[11] or "", "analysis": r[12] or "",
+        "content_len": len(content),
+        "kind_source": r[13] or "", "confidence": r[14],
+    }
+
+
+@app.patch("/api/kbadmin/entries/{entry_id}")
+def kb_admin_update(entry_id: int, req: KbAdminEdit):
+    sets, params = [], []
+    for field in ("title", "content", "kind", "subject", "tags", "answer", "analysis"):
+        val = getattr(req, field)
+        if val is not None:
+            if field == "kind" and val not in ("knowledge", "mistake"):
+                raise HTTPException(status_code=400, detail="kind 只能是 knowledge 或 mistake")
+            sets.append(f"{field}=%s")
+            params.append(val)
+    if req.mastered is not None:
+        sets.append("mastered=%s")
+        params.append(1 if req.mastered else 0)
+    if not sets:
+        raise HTTPException(status_code=400, detail="没有要修改的字段")
+    conn = db()
+    cur = run_sql(conn, f"UPDATE kb_entries SET {', '.join(sets)} WHERE id=%s", params + [entry_id])
+    conn.commit()
+    changed = cur.rowcount
+    conn.close()
+    if not changed:
+        raise HTTPException(status_code=404, detail="条目不存在")
+    return {"ok": True, "id": entry_id}
+
+
+@app.delete("/api/kbadmin/entries/{entry_id}")
+def kb_admin_delete(entry_id: int):
+    conn = db()
+    cur = run_sql(conn, "DELETE FROM kb_entries WHERE id=%s", (entry_id,))
+    conn.commit()
+    n = cur.rowcount
+    conn.close()
+    if not n:
+        raise HTTPException(status_code=404, detail="条目不存在")
+    return {"ok": True, "id": entry_id}
 
 
 # ----------------------------------------------------------------------------

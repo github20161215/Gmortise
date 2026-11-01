@@ -30,7 +30,7 @@ D:\htdocs\AgentAncient\
 
 - **双击 `token-svc\start.bat`**：自动选 Python、装依赖、起服务、开浏览器；端口被占自动顺延（8000→8100），结果写 port.txt / pid.txt。
 - 或命令行：`python app.py`，端口优先取环境变量 `PORT`。
-- 登录账号：`superadminS13` / `superadminS13`（管理员固定 accounts.id=1，可覆盖：环境变量 ADMIN_USER / ADMIN_PASS）。
+- 登录账号：通过环境变量 `ADMIN_USER` / `ADMIN_PASS` 配置；管理员固定占用 accounts.id=1，源码不提供默认密码。
 
 ## 三、token-svc 功能清单（当前已完成）
 
@@ -158,6 +158,118 @@ D:\htdocs\AgentAncient\
 > 说明：本节按时间倒序记录「改动 + 验证 + 回滚」，避免接手人重复踩坑。
 > 另注：本文档第一、二节仍写着 `app.py`，实际已拆为 `backendToolLists.py`（:8000 后台+MCP 网关）
 > 与 `interface.py`（:8001 业务接口），线上部署在服务器 `/ttguoguo`（见第十一节的入口表）。
+
+### 2026-11-01　豆豆老师加语音：老师会说话，孩子能开口（豆包语音接口）
+
+**做了什么**：新增 `teacher_voice.py`（TTS+ASR 双通道），`teacher_agent.py` 加三个接口，
+`teacher.html` 加麦克风、朗读开关、自动对话、嘴型跟声音同步。
+
+**接口**
+- `GET /api/voice/status` → 前端据此决定走豆包还是浏览器
+- `POST /api/tts {text, emotion}` → `audio/mpeg`；失败 503 + `fallback:"browser"`
+- `POST /api/asr {audio: base64 PCM, rate}` → `{text}`
+
+**关键实现**
+- 通道自动选择：`VOLC_APPID+VOLC_ACCESS_TOKEN` → 火山语音 v1（推荐）；
+  否则 `ARK_SPEECH_KEY` → 方舟 Agent Plan v3；都没有 → 浏览器语音兜底（`speechSynthesis` / `webkitSpeechRecognition`）
+- **重要坑**：方舟对话用的 `ark-` Key **调不了语音**，实测
+  `POST https://openspeech.bytedance.com/api/v3/plan/tts/unidirectional` 返回
+  `code 45000010 acquire failed ... 401 AuthenticationError`。语音必须用「语音技术」控制台的 AppID + Access Token
+- TTS v1 鉴权头是 `Authorization: Bearer;{token}`（**分号，不是空格**），成功 `code=3000`，音频在 `data`（base64 mp3）
+- ASR 走 `wss://openspeech.bytedance.com/api/v2/asr` 二进制分帧：4 字节头 + 4 字节长度 + gzip payload；
+  full client request(0b0001) 发参数 → 整段 PCM 作为「最后一包」(flags=0b0010) 发出 → 解析 full server response
+- 录音在前端做：`AudioContext` 抓 Float32 → 线性下采样到 16k → Int16 → base64，**不需要 ffmpeg**
+- 孩子体验：静音 1.1s 或说满 20s 自动结束；老师说话时可以随时点麦克风插话（打断）
+- `speakable()` 把 Markdown/换行洗成口语（`\n` → 停顿、去 `**`/`#`），长文按句切块多次合成，结果按文本哈希缓存 120 条
+
+**验证**：本地假服务端跑通 TTS 解析（多句拼接、缓存命中）与 ASR 分帧收发；
+真实凭证未配置时 `/api/tts` 正确返回 503 + fallback，前端自动退回浏览器朗读
+
+
+### 2026-11-01　豆包语音真机打通（语音平台 API Key）
+
+**结论**：语音必须用「语音平台 → API Key 管理」签发的 **UUID 形态 Key**（填 `ARK_SPEECH_KEY`），
+对话用的 `ark-` Key 一律调不动语音。开通「语音合成 2.0」+「流式语音识别 2.0」后即可直接用。
+
+**实测矩阵**
+| 接口 | `ark-` Key | API Key（UUID） |
+|---|---|---|
+| `POST /api/v3/tts/unidirectional` | 401 Invalid X-Api-Key | **200，音频 base64** |
+| `POST /api/v3/plan/tts/unidirectional` | 401 AuthenticationError | 401 Invalid X-Api-Key（plan 只认 Ark 专属 Key） |
+| `wss://.../api/v3/sauc/bigmodel_nostream` | — | 握手 200（资源 ID 对了才通） |
+| `ark.../api/v3/audio/speech` | 404 | 404 |
+
+**识别踩的两个坑（都已在代码里修死）**
+1. **资源 ID 换了**：语音识别 2.0 是 `volc.seedasr.sauc.duration`，1.0 才是 `volc.bigasr.sauc.duration`。
+   用 1.0 的 ID 打 2.0 模型，WS 握手直接 `HTTP 403 {"error":"[resource_id=...] requested resource not granted"}`，
+   看着像「没开通」，其实是资源 ID 不匹配。代码按 2.0 → 1.0 → async → plan 顺探并锁定。
+2. **必须分块喂音频**：整段 PCM 一次性当「最后一包」发出去，服务端 VAD 不触发，握手 200 但结果恒为空串。
+   改成每包 100ms（3200 字节）连续发送，最后一包 flags=0b0010，才能拿到文本。
+3. 响应帧带序列号时结构是 `header(4) + seq(4) + size(4) + payload`，
+   少跳 4 字节会把 seq 当长度，解析出空 JSON。
+
+**端到端验证**（TTS 生成 PCM → 直接回喂 ASR）
+- 「user，我们来做一道分数题吧。」→ 一字不差，0.98s
+- 「老师，这一题我不会。」→ 一致，0.83s
+- 「三分之一加六分之一等于多少呢？」→ 「1/3+1/6等于多少呢？」1.2s（ITN 把中文数转成了算式，对数学题反而更好）
+
+**性能优化**
+- TTS 原来按句串行请求，250 字要 5～7s；改为 ≤120 字单请求、长文本按句切 180 字段并行（最多 4 线程）后
+  拼回 mp3 → 长回复 2.75s，短句 0.51s，缓存命中 0.02s
+- `speakable()` 增加算式口语化：`1/3` → `3分之1`、`+` → `加`、`=` → `等于`、`%` → `百分之`，
+  同时用前后向断言避开日期 `2026/11/01`
+- `clean_reply()` 补上 `\( \) \[ \]`、`\text{}` 和残余 LaTeX 命令的清理（模型爱输出 `\\(1/3 + 1/6\\)`）
+- `refine_emotion()` 补「步骤/首先/所以/等于」→ explain，讲解题不再恒为 idle
+
+
+### 2026-11-01　后台加「知识库管理」，导航改为 知识库 → 素材库 → 用户
+
+**改了什么**
+- 侧边栏顺序：Tools / Prompts → **知识库管理** → 素材库管理 → 用户管理（原来的用户管理在素材库上面）
+- 新页面 `#kb`：统计卡（总量/知识点/错题/未掌握）+ 四个筛选（关键词、孩子、类型、掌握）+ 表格 + 20 条/页
+- 每行操作：查看全文（题目/答案/解析）、编辑（标题/类型/掌握/学科/标签/正文）、删除
+
+**后端新增**（`backendToolLists.py`，同一 MySQL 库 `mcp_gmortise_study.kb_entries`）
+| 接口 | 作用 |
+|---|---|
+| `GET /api/kbadmin/summary?user_id=` | 统计卡数据 |
+| `GET /api/kbadmin/children` | 孩子下拉（`tokens.note` + 各自条目数） |
+| `GET /api/kbadmin/entries` | 列表：q/user_id/kind/subject/mastered + 分页 |
+| `GET /api/kbadmin/entries/{id}` | 详情（含 content/answer/analysis） |
+| `PATCH /api/kbadmin/entries/{id}` | 部分更新（`None` = 不动，所以能清空字段） |
+| `DELETE /api/kbadmin/entries/{id}` | 删除 |
+
+**要点**
+- 后台视角跨孩子：不过 token 门禁，`user_id` 只是筛选项；AI 侧仍走 `kb_*` 工具 + `token_grants` 授权，两条路互不影响
+- 孩子名用子查询 `(SELECT note FROM tokens WHERE user_id=k.user_id ORDER BY id DESC LIMIT 1)`，
+  避免 join 出重复行（同一 user_id 可能有多条 token 记录）
+- 表不存在时（新库还没人记过错题）列表接口返回空 + `notice`，页面不报错
+
+**验证**
+- 本地无 `db_config.json`（16:38 目录被清空后丢失），改用 SSH 隧道连服务器 MySQL，参数蒙 `is_logged_in` 后跑 TestClient：
+  summary / children / entries（含 kind、mastered、q 过滤）/ 详情 / 404 / PATCH / DELETE 全部通过；
+  临时条目 id=22 改完删除，库里无残留
+- 前端交叉校验：95 个 `getElementById` 引用全部存在，导航顺序与视图 DOM 顺序正确
+- 已部署：`/ttguoguo/app/{backendToolLists.py,index.html}`（备份 `.bak-kb-20261101181243`）→
+  `docker compose restart backend` → `docker exec cr-nginx nginx -s reload`；线上 `/openapi.json` 已见 4 条 kbadmin 路由
+
+### 2026-11-01　豆豆老师：LangGraph 编排 + MCP 知识库的网页老师
+
+**做了什么**：`teacher.html`（前端）+ `teacher_agent.py`（后端），一个会做表情的小学老师网页。
+架构：浏览器 ↔ FastAPI(:8300) ↔ LangGraph 状态图（load_tutorial → teach ⇄ tools）↔ 豆包 + MCP 知识库。
+
+**关键实现**
+- LangGraph：`StateGraph` + `MemorySaver`，`thread_id` = 前端 session，实现多轮记忆；条件边按 `tool_calls` 是否残留 + `tool_rounds` 决定走 tools 还是结束
+- MCP：只暴露 `tool_list`/`tool_call` 两个元工具，业务工具要经 `tool_call` 转发。踩坑：未先拉清单时 `meta=False`，直发业务工具名会得到「未知工具」
+- **按需挂工具**：只有消息命中「记过/以前/错题/复习/学过」等词才把 `kb_search`/`kb_list`/`kb_stats` 交给模型；出题、讲解不挂 —— 否则模型会去查库存然后说「知识库没有」而拒绝教学
+- 表情：模型输出 `[EMO:xxx]` 前缀（happy/thinking/explain/encourage/oops/idle），后端 `refine_emotion` 按内容兜底纠正（模型偷懒总给 idle）
+- 格式：`clean_reply` 强制清洗 Markdown（#、---、**）与 LaTeX（`\frac{1}{3}` → `1/3`），小模型不守 prompt 时的兜底
+- 豆包：`thinking:{"type":"disabled"}`，首字 7s → 1.2s，整轮 2~4s
+- 配置：`ARK_*` 读 `D:\htdocs\Ai-centerInfo\doubao-ark\doubao-ark.env`；`MCP_TOKEN` 读 `teacher.env`（已 gitignore）
+
+**验证**：`/api/health` MCP 9 工具；「出三道题」→ 3.6s、无工具、格式干净、表情 thinking；「我之前记过什么错题」→ 2.1s、调 `kb_list`、如实回答
+
+**回滚**：删 `teacher.html` / `teacher_agent.py` / `teacher.env*` 即可，不影响既有 agent.py 与 token-svc。
 
 ### 2026-10-31　agent.py 改连 token-svc 的 MCP（HTTP 传输 + 多 token 身份）
 
@@ -352,3 +464,76 @@ docker compose restart backend        # 代码有挂载，重启即生效；init
   失败 5 次，触发 Let's Encrypt「每域名每小时 5 次失败」限流（dry-run 不占配额）
 - 容器命名坑：`ttgg-mcp` 原先漏了 `volumes: ./app:/app`（代码烤进镜像），已在 compose 补上
 
+
+### 2026-11-01　豆豆老师改版：变幻光球 + 一键语音对话（H5）
+
+**界面**：整页重做成豆包通话式布局——深色渐变背景 + 居中「变幻光球」+ 大字字幕 + 底部「对话开始」按钮 + ⌨ 打字抽屉。原卡通老师/消息流界面弃用。
+
+- **光球**：4 个 blur 色块（青/紫/粉/白）`mix-blend-mode:screen` 在球内漂移，状态切换靠 `hue-rotate` 过渡（idle 暖、listening 青绿、thinking 紫粉、speaking 暖橙）；豆包 TTS 音频接 `AnalyserNode`，RMS 实时驱动球体脉动（`--amp`）；listening 时外圈双层涟漪扩散
+- **一键对话**：点「对话开始」→ 同步调用链内解锁 AudioContext（iOS 必须在手势里，`decodeAudioData` 播 mp3 不受限）+ 预请求麦克风 → 老师问候朗读 → 说完自动听（1.1s 静音判停）→ ASR → 回答 → 朗读 → 循环；按钮变「结束对话」；**点球可打断**（说话时打断去听，听时结束本轮）
+- **H5 适配**：`viewport-fit=cover` + `env(safe-area-inset-*)` + `100dvh` 布局、`dvh`/横屏 media query、touch 预热、`visibilitychange` 后台自动停录停播、打字抽屉兜底（无麦克风也能聊）
+- **修 bug**：脚本 IIFE 化后内联 `onclick` 全部失效（函数不在全局），改为事件委托绑定（chips 用 `data-q`）
+
+**验证**：playwright + 假麦克风跑通全链路 speaking→listening→speaking；问候语正确带「user」；打字提问回复正常；桌面/手机截图无布局问题；pageerror 0。
+
+### 2026-11-01　豆豆老师上线 app.zs-sy.com/teacher
+
+- 字幕区按需求改为**纯状态词**：聆听中…（孩子说）/ 思考中…（AI 取知识库）/ 表达中…（AI 说），
+  不再显示对话原文；「你：」行删除，说话人由 whoName 区分
+- **部署**：新容器 `ttgg-teacher`（Dockerfile.teacher = ttguoguo-app + langgraph/langchain-core/websockets），
+  compose 加 teacher 服务挂同一 ./app；teacher.env 放 /ttguoguo/app/（含 ARK_API_KEY，600 权限）
+- **路由**：app.zs-sy.com 原本指向 ttgg-interface:8001；nginx 加
+  `location = /teacher → 301 /teacher/`、`location /teacher/ → ttgg-teacher:8300/`（剥前缀）。
+  前端 fetch 改相对路径 `api/...`，本地 8300 与线上 /teacher/ 双兼容
+- **nginx 配置真身**：cr-nginx 的 conf.d 未挂载，源在宿主机
+  `/opt/cashregister/deploy/docker/nginx/conf.d/`，改完必须 `docker cp` 进容器再 reload，否则重启丢失
+- sed 多行插入 compose 会静默失败 → 用 python3 字符串替换
+- 线上验证：health/chat/tts 全 200，chat 2.8s 调 kb_list；playwright 状态流转
+  speaking→listening→thinking→speaking 全对，pageerror 0
+
+### 2026-11-01　豆豆老师接入 token 授权 + 光球 iOS 方角修复
+
+**token 门禁（后端 teacher_agent.py）**
+- 页面必须持 token 才能用：新增 `POST /api/auth`（token → `{ok, child, user_id, auth_url}`）；
+  chat/tts/asr/reset 全部带 token 校验（`gate()`），未输入/错误/过期一律 401 + `need_auth`
+- 校验走 backend 免登录白名单接口 `GET /api/remote-token-info`（token 自身鉴权），
+  **孩子称呼 = token 的备注 note**；结果缓存（成功 300s / 失败 30s），token 不存在/
+  已撤销/已过期翻译成家长能懂的提示
+- MCP 客户端按 token 分实例（`_clients` dict，最多 64 个），会话记忆线程号改成
+  `{user_id}:{session}`，孩子之间不串上下文；工具清单缓存也按 token 分
+- 保险丝：token == 环境 MCP_TOKEN 直接放行（后端连不上时不至于全挂）；
+  `REQUIRE_TOKEN=0` 可整体关闭门禁（调试用）；`AUTH_URL` 可配「去授权」跳转地址
+- **顺带修了个大 bug**：`node_teach` 只在 `messages` 为空时建 system 提示词，
+  但 chat 端先塞了 user 消息 → system 从来没生效过（模型一直按裸豆包人设回答、
+  [EMO] 标记全靠关键词兜底）。改为检测 `messages[0].role != "system"` 就补插；
+  system 里明确「孩子叫「{child}」，直接叫名字，别叫小朋友/同学」
+
+**前端 teacher.html**
+- 新增授权门全屏浮层（gate-orb 呼吸小球 + 标题 + 输入框 + 进入课堂 + 去授权链接）：
+  无 token / token 失效 / 任何接口 401 都会停掉会话并弹门；localStorage 记住 token，
+  支持 `?token=xxx` 直链（进页即验并从地址栏抹掉，避免截图中泄露）
+- 所有请求统一走 `post()` 包装：自动带 token，`need_auth` 时弹门并中止朗读/录音
+- 孩子称呼全链路跟随 token：标题「陪user学习」、字幕、问候语、AI 回复里的名字
+  （后端每条 chat 回 `child` 字段，前端 setChild 同步）
+
+**iOS 光球四角修复**
+- 现象：iPhone Safari 上球体外圈有一个可见的方形亮边（四角）——
+  `filter: hue-rotate` + `border-radius` 圆角裁剪在 WebKit 合成层上漏出元素矩形
+- 修法：① 球体加 `mask-image: radial-gradient(circle closest-side,…)` 圆形遮罩兜底；
+  ② 外发光 box-shadow 从球体挪到 `.orb-shell::before`（避免被遮罩削掉）；
+  ③ `isolation: isolate` 把 mix-blend 限制在球内；`--amp` 改写到 body 上，
+  球和外发光两层同步脉动。Chromium 视觉无差异，pageerror 0
+
+**部署/验证**：scp 三件套到 /ttguoguo/app/（./app 是 bind mount，restart 即生效）。
+线上验证：无 token → 门；错码 →「授权码不对，检查一下有没有复制完整」；
+对码 → 标题/字幕变「user」；`?token=` 直链自动进入；chat 回复「你叫user呀」；
+出题回复正常（thinking + 叫名字）；pageerror 0。
+**给家长发课链接用**：`https://app.zs-sy.com/teacher/?token=<61位token>`
+
+### 2026-11-01　交互修补：打断不再重头开始 + 隐藏工具调用提示（已上线）
+- **打断即聆听**：老师说话时按钮变「停止说话」，点按钮或点球 → 只停朗读、立刻进入
+  聆听，不再结束会话/重新问候。根因是 stopSpeak 时播放 promise 永不 resolve，
+  ask 的收尾 `.then` 等不到 → `S.busy` 卡死，后续 startListen 全被挡掉；
+  修复：stopSpeak 触发 `A.cancelPlay` 释放挂起 promise，interrupt() 里同步复位 busy
+- 按钮文案随状态：表达中→「停止说话」（点了打断），其它→「结束对话」
+- **隐藏工具调用**：底部 tip 不再显示「查了知识库：kb_xxx」，孩子看不到后台细节

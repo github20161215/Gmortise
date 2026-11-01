@@ -5,6 +5,7 @@
 !deploy/ttguoguo/.env.example
 token-svc/db_config.json
 deploy/ttguoguo/init/01-data.sql
+teacher.env
 
 # ===== 运行产物 =====
 *.log
