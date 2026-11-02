@@ -86,6 +86,7 @@
     <a class="nav-item" id="nav-prompts" onclick="switchView('prompts')">Prompts 管理</a>
     <div class="nav-sep"></div>
     <a class="nav-item" id="nav-kb" onclick="switchView('kb')">知识库管理</a>
+    <a class="nav-item" id="nav-mistakes" onclick="switchView('mistakes')">错题库管理</a>
     <a class="nav-item" id="nav-assets" onclick="switchView('assets')">素材库管理</a>
     <a class="nav-item active" id="nav-users" onclick="switchView('users')">用户管理</a>
     <div class="side-foot">
@@ -278,66 +279,11 @@
     </div>
 
     <!-- ============ 视图 4：素材库管理 ============ -->
-    <!-- ============ 视图：知识库管理（看每个孩子学过的知识点与错题） ============ -->
-    <div class="view" id="view-kb">
-      <h1>知识库管理</h1>
-      <div class="sub">孩子学过的知识点与错题（AI 侧通过 kb_* 工具读写）· 可按孩子 / 类型 / 掌握状态 / 关键词筛选 · 支持查看全文、编辑、删除 · 20 条/页分页</div>
+    <!-- ============ 视图：知识库（知识点 / 教程教材） ============ -->
+    <div class="view" id="view-kb"></div>
 
-      <div class="card">
-        <div class="row" style="gap:48px; align-items:flex-end;">
-          <div><label>全部条目</label><div id="kbStatTotal" class="kb-stat">-</div></div>
-          <div><label>知识点</label><div id="kbStatKnow" class="kb-stat">-</div></div>
-          <div><label>错题</label><div id="kbStatMistake" class="kb-stat">-</div></div>
-          <div><label>未掌握</label><div id="kbStatUnmastered" class="kb-stat warn">-</div></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="toolbar">
-          <div>
-            <label>关键词</label>
-            <input id="kb_q" class="f-name" placeholder="标题 / 正文 / 标签 / 答案" onkeydown="if(event.key==='Enter')loadKb(1)" />
-          </div>
-          <div>
-            <label>孩子</label>
-            <select id="kb_child" style="width:150px;" onchange="loadKb(1)">
-              <option value="">全部</option>
-            </select>
-          </div>
-          <div>
-            <label>类型</label>
-            <select id="kb_kind" style="width:110px;" onchange="loadKb(1)">
-              <option value="">全部</option>
-              <option value="knowledge">知识点</option>
-              <option value="mistake">错题</option>
-            </select>
-          </div>
-          <div>
-            <label>掌握</label>
-            <select id="kb_mastered" style="width:100px;" onchange="loadKb(1)">
-              <option value="">全部</option>
-              <option value="0">未掌握</option>
-              <option value="1">已掌握</option>
-            </select>
-          </div>
-          <button class="ghost" onclick="loadKb(1)">查询</button>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>ID</th><th>孩子</th><th>类型</th><th>标题</th><th>学科</th>
-              <th>字数</th><th>掌握</th><th>更新时间</th><th>操作</th>
-            </tr>
-          </thead>
-          <tbody id="kbTbody"></tbody>
-        </table>
-        <div class="pager">
-          <button class="ghost sm" onclick="kbPrev()">上一页</button>
-          <span id="kbPageInfo" class="muted"></span>
-          <button class="ghost sm" onclick="kbNext()">下一页</button>
-        </div>
-      </div>
-    </div>
+    <!-- ============ 视图：错题库（没掌握的错题 / 不会的题） ============ -->
+    <div class="view" id="view-mistakes"></div>
 
     <div class="view" id="view-assets">
       <h1>素材库管理</h1>
@@ -571,6 +517,136 @@
   </div>
 </div>
 
+<!-- 知识库 / 错题库：新增条目 -->
+<div id="kbNewModal" class="modal" onclick="if(event.target===this)closeKbNew()">
+  <div class="modal-box" style="width:720px; max-width:94vw;">
+    <div class="modal-title" id="kbNewTitle">新增条目</div>
+    <div class="row" style="gap:14px; align-items:flex-end;">
+      <div>
+        <label>孩子</label>
+        <select id="kb_n_child" style="width:180px;"></select>
+      </div>
+      <div>
+        <label>类型</label>
+        <select id="kb_n_kind" style="width:120px;">
+          <option value="knowledge">知识点</option>
+          <option value="mistake">错题</option>
+        </select>
+      </div>
+      <div>
+        <label>掌握</label>
+        <select id="kb_n_mastered" style="width:110px;">
+          <option value="0">未掌握</option>
+          <option value="1">已掌握</option>
+        </select>
+      </div>
+    </div>
+    <div style="margin-top:12px;">
+      <label>标题（知识点写名称，如「同分母分数加法」；错题写题面）</label>
+      <input id="kb_n_title" class="f-full" />
+    </div>
+    <div class="row" style="gap:14px; margin-top:12px;">
+      <div style="flex:1;">
+        <label>学科</label>
+        <input id="kb_n_subject" class="f-full" placeholder="数学 / 语文 / 英语…" />
+      </div>
+      <div style="flex:1;">
+        <label>标签（逗号分隔）</label>
+        <input id="kb_n_tags" class="f-full" placeholder="分数,通分" />
+      </div>
+    </div>
+    <div style="margin-top:12px;">
+      <label>题目 / 正文（知识点就写讲解，可以分几段）</label>
+      <textarea id="kb_n_content" class="kb-textarea" style="min-height:120px;"></textarea>
+    </div>
+    <div class="row" style="gap:14px; margin-top:12px;">
+      <div style="flex:1;">
+        <label>答案（知识点可留空）</label>
+        <textarea id="kb_n_answer" class="kb-textarea" style="min-height:70px;"></textarea>
+      </div>
+      <div style="flex:1;">
+        <label>解析 / 易错点</label>
+        <textarea id="kb_n_analysis" class="kb-textarea" style="min-height:70px;"></textarea>
+      </div>
+    </div>
+    <div id="kbNewErr" class="edit-err"></div>
+    <div class="modal-actions">
+      <button class="ghost" onclick="closeKbNew()">取消</button>
+      <button onclick="kbNewSave()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 知识库 / 错题库：批量导入（规则切分 / AI 拆知识点） -->
+<div id="kbImportModal" class="modal" onclick="if(event.target===this)closeKbImport()">
+  <div class="modal-box" style="width:900px; max-width:96vw; max-height:92vh; overflow:auto;">
+    <div class="modal-title" id="kbImportTitle">批量导入</div>
+    <div class="sub" style="margin-bottom:10px;">
+      贴一段教材或讲义原文 → 切分成条目 → 预览确认 → 一次性入库。AI 拆解会把原文整理成「知识点 + 讲解 + 结论 + 易错点」。
+    </div>
+    <div class="row" style="gap:12px; align-items:flex-end;">
+      <div>
+        <label>孩子</label>
+        <select id="kbIm_child" style="width:170px;"></select>
+      </div>
+      <div>
+        <label>类型</label>
+        <select id="kbIm_kind" style="width:120px;">
+          <option value="knowledge">知识点</option>
+          <option value="mistake">错题</option>
+        </select>
+      </div>
+      <div>
+        <label>学科</label>
+        <input id="kbIm_subject" class="f-full" style="width:110px;" placeholder="数学" />
+      </div>
+      <div>
+        <label>标签（逗号分隔）</label>
+        <input id="kbIm_tags" class="f-full" style="width:180px;" placeholder="分数,同分母" />
+      </div>
+      <div>
+        <label>切分方式</label>
+        <select id="kbIm_mode" style="width:170px;">
+          <option value="blank">按空行切分</option>
+          <option value="num">按编号（1. / 一、）切分</option>
+          <option value="chapter">按课时 / 章节切分</option>
+          <option value="ai">AI 拆知识点（推荐）</option>
+        </select>
+      </div>
+    </div>
+    <div style="margin-top:12px;">
+      <label>原文（最多 2 万字）</label>
+      <textarea id="kbIm_text" class="kb-textarea" style="min-height:150px;"
+                placeholder="把教材、讲义、知识点清单整段贴进来…"></textarea>
+    </div>
+    <div class="row" style="margin-top:10px; align-items:center; gap:10px;">
+      <button class="ghost" id="kbImSplitBtn" onclick="kbImportSplit()">切分预览</button>
+      <span id="kbImHint" class="muted" style="font-size:12px;"></span>
+    </div>
+
+    <div id="kbImPreviewWrap" style="display:none; margin-top:14px;">
+      <div class="row" style="align-items:center; gap:10px; margin-bottom:6px;">
+        <label style="margin:0;">预览（可直接改字，删掉不要的行）</label>
+        <span id="kbImCount" class="tag know"></span>
+      </div>
+      <div style="max-height:42vh; overflow:auto; border:1px solid #eef0f3; border-radius:8px;">
+        <table id="kbImTable">
+          <thead>
+            <tr><th style="width:34%">标题</th><th>正文 / 讲解</th><th style="width:22%">结论 / 答案</th><th style="width:18%">易错点</th><th style="width:52px">操作</th></tr>
+          </thead>
+          <tbody id="kbImTbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="kbImportErr" class="edit-err"></div>
+    <div class="modal-actions">
+      <button class="ghost" onclick="closeKbImport()">取消</button>
+      <button id="kbImSaveBtn" onclick="kbImportSave()" disabled>确认入库</button>
+    </div>
+  </div>
+</div>
+
 <script>
   /* ================= 登录态 ================= */
   const _rawFetch = window.fetch.bind(window);
@@ -601,7 +677,7 @@
   });
 
   /* ================= 视图切换 ================= */
-  const VIEWS = ["users", "tools", "prompts", "kb", "assets"];
+  const VIEWS = ["users", "tools", "prompts", "kb", "mistakes", "assets"];
   function switchView(v) {
     VIEWS.forEach(x => {
       document.getElementById("view-" + x).classList.toggle("active", x === v);
@@ -612,7 +688,8 @@
     if (v === "users") load(1);
     if (v === "tools") loadTools(curToolsPage);
     if (v === "prompts") loadPrompts(curPromptsPage);
-    if (v === "kb") loadKb(curKbPage);
+    if (v === "kb") loadKbPage("kb", kbState.kb.page);
+    if (v === "mistakes") loadKbPage("mistakes", kbState.mistakes.page);
     if (v === "assets") loadAssets(curAssetsPage);
   }
 
@@ -1256,70 +1333,178 @@
   }
   function closeContent() { document.getElementById("contentModal").style.display = "none"; }
 
-  /* ================= 知识库管理 ================= */
+  /* ================= 知识库 / 错题库（并列两个库，共用一套逻辑） ================= */
   const KB_API = "/api/kbadmin";
-  let curKbPage = 1, kbTotalPages = 0, kbEditingId = null, kbChildrenLoaded = false;
+  const KB_TABS = {
+    kb: {
+      key: "kb", kind: "knowledge", label: "知识库", unit: "知识点",
+      desc: "知识点与教程教材：老师讲新课时优先照着这里讲，是备课的教材",
+      defMastered: "", order: "",
+      empty: "还没有知识点。点右边「+ 新增知识点」，把教材或知识点录进来。"
+    },
+    mistakes: {
+      key: "mistakes", kind: "mistake", label: "错题库", unit: "错题",
+      desc: "孩子做错、还没掌握的内容：老师会挑这里反复纠正、温习，攻克一条少一条",
+      defMastered: "0", order: "weak",
+      empty: "错题库还是空的。孩子做题错了会自动记进来，也可以手动新增。"
+    }
+  };
+  const kbState = { kb: { page: 1, pages: 0 }, mistakes: { page: 1, pages: 0 } };
+  let kbChildren = null;
+  let kbEditingId = null;
 
-  const kbKindTag = k => k === "mistake"
-    ? '<span class="tag mistake">错题</span>' : '<span class="tag know">知识点</span>';
   const kbMasteredTag = m => m
     ? '<span class="tag ok">已掌握</span>' : '<span class="tag no">未掌握</span>';
 
-  async function loadKbChildren() {
-    if (kbChildrenLoaded) return;
-    const data = await (await fetch(`${KB_API}/children`)).json().catch(() => ({}));
-    const sel = document.getElementById("kb_child");
-    (data.items || []).forEach(it => {
-      const o = document.createElement("option");
-      o.value = it.user_id;
-      o.textContent = `${it.note || it.user_id}（${it.count} 条）`;
-      sel.appendChild(o);
-    });
-    kbChildrenLoaded = true;
+  function kbTabHtml(key) {
+    const t = KB_TABS[key];
+    return `
+  <h1>${t.label}</h1>
+  <div class="sub">${t.desc} · 可按孩子 / 学科 / 掌握状态 / 关键词筛选 · 支持查看、编辑、删除 · 20 条/页</div>
+
+  <div class="card">
+    <div class="row" style="gap:48px; align-items:flex-end;">
+      <div><label>${t.unit}总数</label><div id="${key}StatTotal" class="kb-stat">-</div></div>
+      <div><label>已掌握</label><div id="${key}StatMastered" class="kb-stat">-</div></div>
+      <div><label>未掌握</label><div id="${key}StatWeak" class="kb-stat warn">-</div></div>
+      <div><label>涉及学科</label><div id="${key}StatSubjects" class="kb-stat">-</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="toolbar">
+      <div>
+        <label>关键词</label>
+        <input id="${key}_q" class="f-name" placeholder="标题 / 正文 / 标签 / 答案"
+               onkeydown="if(event.key==='Enter')loadKbPage('${key}',1)" />
+      </div>
+      <div>
+        <label>孩子</label>
+        <select id="${key}_child" style="width:150px;" onchange="loadKbPage('${key}',1)">
+          <option value="">全部</option>
+        </select>
+      </div>
+      <div>
+        <label>学科</label>
+        <select id="${key}_subject" style="width:120px;" onchange="loadKbPage('${key}',1)">
+          <option value="">全部</option>
+        </select>
+      </div>
+      <div>
+        <label>掌握</label>
+        <select id="${key}_mastered" style="width:110px;" onchange="loadKbPage('${key}',1)">
+          <option value="">全部</option>
+          <option value="0">未掌握</option>
+          <option value="1">已掌握</option>
+        </select>
+      </div>
+      <button class="ghost" onclick="loadKbPage('${key}',1)">查询</button>
+      <button class="ghost" onclick="kbImportOpen('${key}')">批量导入</button>
+      <button onclick="kbNewOpen('${key}')">+ 新增${t.unit}</button>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th><th>孩子</th><th>${t.unit === "错题" ? "题目" : "标题"}</th><th>学科</th>
+          <th>字数</th><th>掌握</th><th>更新时间</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody id="${key}Tbody"></tbody>
+    </table>
+    <div class="pager">
+      <button class="ghost sm" onclick="kbPrev('${key}')">上一页</button>
+      <span id="${key}PageInfo" class="muted"></span>
+      <button class="ghost sm" onclick="kbNext('${key}')">下一页</button>
+    </div>
+  </div>`;
   }
 
-  async function loadKbSummary() {
-    const uid = document.getElementById("kb_child").value;
+  function kbInitTabs() {
+    ["kb", "mistakes"].forEach(key => {
+      const host = document.getElementById("view-" + key);
+      if (!host) return;
+      host.innerHTML = kbTabHtml(key);
+      const sel = document.getElementById(key + "_mastered");
+      if (sel) sel.value = KB_TABS[key].defMastered;
+    });
+  }
+
+  async function kbEnsureChildren() {
+    if (!kbChildren) {
+      const data = await (await fetch(`${KB_API}/children`)).json().catch(() => ({}));
+      kbChildren = data.items || [];
+    }
+    ["kb", "mistakes"].forEach(key => {
+      const sel = document.getElementById(key + "_child");
+      if (!sel || sel.dataset.filled) return;
+      kbChildren.forEach(it => {
+        const o = document.createElement("option");
+        o.value = it.user_id;
+        o.textContent = `${it.note || it.user_id}（${it.count} 条）`;
+        sel.appendChild(o);
+      });
+      sel.dataset.filled = "1";
+    });
+  }
+
+  async function kbLoadStats(key) {
+    const uid = document.getElementById(key + "_child").value;
     const data = await (await fetch(`${KB_API}/summary` +
       (uid ? `?user_id=${encodeURIComponent(uid)}` : ""))).json().catch(() => ({}));
-    document.getElementById("kbStatTotal").textContent = data.total ?? "-";
-    document.getElementById("kbStatKnow").textContent = data.knowledge ?? "-";
-    document.getElementById("kbStatMistake").textContent = data.mistake ?? "-";
-    document.getElementById("kbStatUnmastered").textContent = data.unmastered ?? "-";
+    document.getElementById(key + "StatTotal").textContent =
+      (key === "kb" ? data.knowledge : data.mistake) ?? "-";
+    document.getElementById(key + "StatMastered").textContent =
+      (key === "kb" ? data.knowledge_mastered : data.mistake_mastered) ?? "-";
+    document.getElementById(key + "StatWeak").textContent =
+      (key === "kb" ? data.knowledge_unmastered : data.mistake_unmastered) ?? "-";
+    document.getElementById(key + "StatSubjects").textContent = data.subjects ?? "-";
   }
 
-  async function loadKb(page) {
-    curKbPage = page || 1;
-    await loadKbChildren();
-    loadKbSummary();
-    const q = document.getElementById("kb_q").value.trim();
-    const uid = document.getElementById("kb_child").value;
-    const kind = document.getElementById("kb_kind").value;
-    const mastered = document.getElementById("kb_mastered").value;
-    const url = `${KB_API}/entries?page=${curKbPage}&page_size=20`
+  async function kbLoadSubjects(key) {
+    const sel = document.getElementById(key + "_subject");
+    const uid = document.getElementById(key + "_child").value;
+    const keep = sel.value;
+    const data = await (await fetch(`${KB_API}/subjects?kind=${KB_TABS[key].kind}` +
+      (uid ? `&user_id=${encodeURIComponent(uid)}` : ""))).json().catch(() => ({}));
+    sel.innerHTML = '<option value="">全部</option>' + (data.items || []).map(s =>
+      `<option value="${escapeHtml(s.subject)}">${escapeHtml(s.subject)}（${s.count}）</option>`).join("");
+    sel.value = keep;
+  }
+
+  async function loadKbPage(key, page) {
+    const t = KB_TABS[key], st = kbState[key];
+    st.page = page || 1;
+    await kbEnsureChildren();
+    kbLoadStats(key);
+    kbLoadSubjects(key);
+    const q = document.getElementById(key + "_q").value.trim();
+    const uid = document.getElementById(key + "_child").value;
+    const subject = document.getElementById(key + "_subject").value;
+    const mastered = document.getElementById(key + "_mastered").value;
+    const url = `${KB_API}/entries?page=${st.page}&page_size=20&kind=${t.kind}`
       + (q ? `&q=${encodeURIComponent(q)}` : "")
       + (uid ? `&user_id=${encodeURIComponent(uid)}` : "")
-      + (kind ? `&kind=${kind}` : "")
-      + (mastered !== "" ? `&mastered=${mastered}` : "");
+      + (subject ? `&subject=${encodeURIComponent(subject)}` : "")
+      + (mastered !== "" ? `&mastered=${mastered}` : "")
+      + (t.order ? `&order=${t.order}` : "");
 
     const resp = await fetch(url);
     const data = await resp.json().catch(() => ({}));
-    const tb = document.getElementById("kbTbody");
+    const tb = document.getElementById(key + "Tbody");
     if (!resp.ok) {
-      tb.innerHTML = `<tr><td colspan="9" class="muted">读取失败：${escapeHtml(errText(data))}</td></tr>`;
-      document.getElementById("kbPageInfo").textContent = "";
+      tb.innerHTML = `<tr><td colspan="8" class="muted">读取失败：${escapeHtml(errText(data))}</td></tr>`;
+      document.getElementById(key + "PageInfo").textContent = "";
       return;
     }
-    kbTotalPages = data.total_pages || 0;
+    st.pages = data.total_pages || 0;
     const items = data.items || [];
     if (!items.length) {
-      tb.innerHTML = `<tr><td colspan="9" class="muted">${data.notice ? escapeHtml(data.notice) : "暂无条目"}</td></tr>`;
+      tb.innerHTML = `<tr><td colspan="8" class="muted">${escapeHtml(data.notice || t.empty)}</td></tr>`;
     } else {
       tb.innerHTML = items.map(it => `
         <tr>
           <td>${it.id}</td>
           <td>${escapeHtml(it.child || it.user_id)}</td>
-          <td>${kbKindTag(it.kind)}</td>
           <td title="${escapeHtml(it.title)}">${escapeHtml((it.title || "").slice(0, 40)) || '<span class="muted">（无标题）</span>'}</td>
           <td>${escapeHtml(it.subject || "-")}</td>
           <td>${it.content_len}</td>
@@ -1328,16 +1513,42 @@
           <td>
             <button class="sm ghost" onclick="kbView(${it.id})">查看</button>
             <button class="sm ghost" onclick="kbEdit(${it.id})">编辑</button>
+            ${it.mastered ? "" : `<button class="sm ghost" onclick="kbMark(${it.id},1,'${key}')">标记掌握</button>`}
             <button class="sm ghost" onclick="kbDelete(${it.id})">删除</button>
           </td>
         </tr>`).join("");
     }
-    document.getElementById("kbPageInfo").textContent =
-      `第 ${data.page || curKbPage} / ${kbTotalPages || 1} 页　共 ${data.total || 0} 条`;
+    document.getElementById(key + "PageInfo").textContent =
+      `第 ${data.page || st.page} / ${st.pages || 1} 页　共 ${data.total || 0} 条`;
   }
 
-  function kbPrev() { if (curKbPage > 1) loadKb(curKbPage - 1); }
-  function kbNext() { if (curKbPage < kbTotalPages) loadKb(curKbPage + 1); }
+  function kbPrev(key) {
+    const st = kbState[key];
+    if (st.page > 1) loadKbPage(key, st.page - 1);
+  }
+  function kbNext(key) {
+    const st = kbState[key];
+    if (st.page < st.pages) loadKbPage(key, st.page + 1);
+  }
+
+  /* 两个库互相独立，但改动可能换库（比如把知识点改成错题），干脆都刷一遍 */
+  function kbRefreshAll() {
+    ["kb", "mistakes"].forEach(k => {
+      if (document.getElementById("view-" + k)) loadKbPage(k, kbState[k].page || 1);
+    });
+  }
+
+  async function kbMark(id, val) {
+    const resp = await fetch(`${KB_API}/entries/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mastered: val }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { alert("操作失败：" + errText(data)); return; }
+    kbChildren = null;
+    kbRefreshAll();
+  }
 
   async function kbFetchEntry(id) {
     const resp = await fetch(`${KB_API}/entries/${id}`);
@@ -1411,7 +1622,7 @@
       return;
     }
     closeKbEdit();
-    loadKb(curKbPage);
+    kbRefreshAll();
   }
 
   async function kbDelete(id) {
@@ -1419,10 +1630,251 @@
     const resp = await fetch(`${KB_API}/entries/${id}`, { method: "DELETE" });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) { alert("删除失败：" + errText(data)); return; }
-    loadKb(curKbPage);
+    kbChildren = null;
+    kbRefreshAll();
   }
 
-  /* 初始加载：地址栏有 # 时恢复到对应栏（刷新停在原处），否则默认用户管理 */
+  /* ---------------- 新增条目（家长填充教材 / 录错题） ---------------- */
+  function kbNewOpen(key) {
+    const t = KB_TABS[key];
+    document.getElementById("kbNewTitle").textContent = `新增${t.unit}`;
+    document.getElementById("kb_n_kind").value = t.kind;
+    document.getElementById("kb_n_mastered").value = t.defMastered || "0";
+    ["title", "subject", "tags", "content", "answer", "analysis"].forEach(f => {
+      document.getElementById("kb_n_" + f).value = "";
+    });
+    const sel = document.getElementById("kb_n_child");
+    sel.innerHTML = "";
+    (kbChildren || []).forEach(it => {
+      const o = document.createElement("option");
+      o.value = it.user_id;
+      o.textContent = `${it.note || it.user_id}（${it.count} 条）`;
+      sel.appendChild(o);
+    });
+    const cur = document.getElementById(key + "_child").value;
+    if (cur) sel.value = cur;
+    document.getElementById("kbNewErr").style.display = "none";
+    document.getElementById("kbNewModal").style.display = "flex";
+  }
+  function closeKbNew() { document.getElementById("kbNewModal").style.display = "none"; }
+
+  async function kbNewSave() {
+    const box = document.getElementById("kbNewErr");
+    const payload = {
+      user_id: document.getElementById("kb_n_child").value,
+      kind: document.getElementById("kb_n_kind").value,
+      mastered: document.getElementById("kb_n_mastered").value === "1" ? 1 : 0,
+      title: document.getElementById("kb_n_title").value.trim(),
+      subject: document.getElementById("kb_n_subject").value.trim(),
+      tags: document.getElementById("kb_n_tags").value.trim(),
+      content: document.getElementById("kb_n_content").value,
+      answer: document.getElementById("kb_n_answer").value,
+      analysis: document.getElementById("kb_n_analysis").value,
+    };
+    if (!payload.user_id) {
+      box.style.display = "block";
+      box.textContent = "还没有可选的孩子：先去「用户管理」给这个孩子生成 token。";
+      return;
+    }
+    if (!payload.title) {
+      box.style.display = "block";
+      box.textContent = "标题必填（知识点写名称，错题写题面）。";
+      return;
+    }
+    const resp = await fetch(`${KB_API}/entries`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      box.style.display = "block";
+      box.textContent = "保存失败：" + errText(data);
+      return;
+    }
+    closeKbNew();
+    /* 条数变了，孩子下拉重新拉一遍 */
+    kbChildren = null;
+    ["kb", "mistakes"].forEach(k => {
+      const sel = document.getElementById(k + "_child");
+      if (sel) { sel.innerHTML = '<option value="">全部</option>'; sel.dataset.filled = ""; }
+    });
+    await kbEnsureChildren();
+    kbRefreshAll();
+  }
+
+  /* ---------------- 批量导入（规则切分 / AI 拆知识点） ---------------- */
+  let kbImportKey = "kb";
+  let kbImportRows = [];
+
+  function kbImportOpen(key) {
+    kbImportKey = key;
+    const t = KB_TABS[key];
+    document.getElementById("kbImportTitle").textContent = `批量导入${t.unit}`;
+    document.getElementById("kbIm_kind").value = t.kind;
+    document.getElementById("kbIm_subject").value = "";
+    document.getElementById("kbIm_tags").value = "";
+    document.getElementById("kbIm_text").value = "";
+    document.getElementById("kbImHint").textContent = "";
+    document.getElementById("kbImPreviewWrap").style.display = "none";
+    document.getElementById("kbImportErr").style.display = "none";
+    document.getElementById("kbImSaveBtn").disabled = true;
+    document.getElementById("kbImTbody").innerHTML = "";
+    kbImportRows = [];
+    const sel = document.getElementById("kbIm_child");
+    sel.innerHTML = "";
+    (kbChildren || []).forEach(it => {
+      const o = document.createElement("option");
+      o.value = it.user_id;
+      o.textContent = `${it.note || it.user_id}（${it.count} 条）`;
+      sel.appendChild(o);
+    });
+    const cur = document.getElementById(key + "_child").value;
+    if (cur) sel.value = cur;
+    document.getElementById("kbImportModal").style.display = "flex";
+  }
+  function closeKbImport() { document.getElementById("kbImportModal").style.display = "none"; }
+
+  function kbImportErr(msg) {
+    const box = document.getElementById("kbImportErr");
+    box.style.display = "block";
+    box.textContent = msg;
+  }
+
+  /* 规则切分：按空行 / 编号 / 章节 */
+  function kbSplitByRule(text, mode) {
+    const s = String(text || "").replace(/\r\n/g, "\n").trim();
+    if (mode === "num") {
+      return s.split(/\n(?=\s*(?:\d{1,2}\s*[.、)．]|[（(]\s*\d{1,2}\s*[）)]))/).filter(x => x.trim());
+    }
+    if (mode === "chapter") {
+      return s.split(/\n(?=\s*(?:第\s*[一二三四五六七八九十百\d]+\s*[课章节单元讲]|[一二三四五六七八九十]+\s*[、.．]))/).filter(x => x.trim());
+    }
+    return s.split(/\n{2,}/).filter(x => x.trim());
+  }
+
+  function kbChunkToItem(chunk, subject, tags) {
+    const lines = chunk.split("\n").map(x => x.trim()).filter(Boolean);
+    const head = (lines[0] || "").replace(/^[#>*\-\s]+/, "");
+    const title = head.slice(0, 60);
+    const content = (lines.slice(1).join("\n") || head).slice(0, 60000);
+    return { title, content, answer: "", analysis: "", subject, tags };
+  }
+
+  async function kbImportSplit() {
+    const text = document.getElementById("kbIm_text").value.trim();
+    const mode = document.getElementById("kbIm_mode").value;
+    const subject = document.getElementById("kbIm_subject").value.trim();
+    const tags = document.getElementById("kbIm_tags").value.trim();
+    const hint = document.getElementById("kbImHint");
+    const btn = document.getElementById("kbImSplitBtn");
+    document.getElementById("kbImportErr").style.display = "none";
+
+    if (text.length < 20) { kbImportErr("原文太短了，至少贴 20 个字"); return; }
+
+    if (mode === "ai") {
+      btn.disabled = true;
+      btn.textContent = "AI 正在拆…";
+      hint.textContent = "一般 10~30 秒，文本长会更久，先不要关弹窗";
+      try {
+        const resp = await fetch(`${KB_API}/import/ai`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, subject, max_items: 30 }),
+        });
+        const d = await resp.json().catch(() => ({}));
+        if (!resp.ok) { kbImportErr("AI 拆解失败：" + errText(d)); return; }
+        kbImportRows = (d.items || []).map(x => ({
+          title: x.title || "", content: x.content || "",
+          answer: x.answer || "", analysis: x.analysis || "",
+          subject: x.subject || subject, tags: x.tags || tags,
+        }));
+      } catch (e) {
+        kbImportErr("AI 拆解失败：" + (e && e.message ? e.message : e));
+        return;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "切分预览";
+      }
+    } else {
+      kbImportRows = kbSplitByRule(text, mode)
+        .map(c => kbChunkToItem(c, subject, tags))
+        .filter(r => r.title);
+    }
+
+    if (!kbImportRows.length) { kbImportErr("一条都没切出来，换个切分方式试试"); return; }
+    hint.textContent = mode === "ai" ? `AI 拆出 ${kbImportRows.length} 条` : `按规则切出 ${kbImportRows.length} 条`;
+    kbImportRender();
+  }
+
+  function kbImportRender() {
+    const tb = document.getElementById("kbImTbody");
+    tb.innerHTML = kbImportRows.map((r, i) => `
+      <tr>
+        <td><input class="f-full" style="font-size:13px;" value="${escapeHtml(r.title)}"
+                   oninput="kbImportRows[${i}].title=this.value" /></td>
+        <td><textarea class="kb-textarea" style="min-height:62px; font-size:12px;"
+                      oninput="kbImportRows[${i}].content=this.value">${escapeHtml(r.content)}</textarea></td>
+        <td><textarea class="kb-textarea" style="min-height:62px; font-size:12px;"
+                      oninput="kbImportRows[${i}].answer=this.value">${escapeHtml(r.answer)}</textarea></td>
+        <td><textarea class="kb-textarea" style="min-height:62px; font-size:12px;"
+                      oninput="kbImportRows[${i}].analysis=this.value">${escapeHtml(r.analysis)}</textarea></td>
+        <td><button class="sm ghost" onclick="kbImportDrop(${i})">删</button></td>
+      </tr>`).join("");
+    document.getElementById("kbImPreviewWrap").style.display = "block";
+    document.getElementById("kbImCount").textContent = kbImportRows.length + " 条";
+    const save = document.getElementById("kbImSaveBtn");
+    save.disabled = !kbImportRows.length;
+    save.textContent = `确认入库（${kbImportRows.length} 条）`;
+  }
+
+  function kbImportDrop(i) {
+    kbImportRows.splice(i, 1);
+    if (!kbImportRows.length) {
+      document.getElementById("kbImPreviewWrap").style.display = "none";
+      document.getElementById("kbImSaveBtn").disabled = true;
+      return;
+    }
+    kbImportRender();
+  }
+
+  async function kbImportSave() {
+    const payload = {
+      user_id: document.getElementById("kbIm_child").value,
+      kind: document.getElementById("kbIm_kind").value,
+      items: kbImportRows.filter(r => (r.title || "").trim()),
+    };
+    if (!payload.user_id) { kbImportErr("先选一个孩子"); return; }
+    if (!payload.items.length) { kbImportErr("没有可入库的条目（都缺标题）"); return; }
+    const btn = document.getElementById("kbImSaveBtn");
+    btn.disabled = true;
+    btn.textContent = "正在入库…";
+    try {
+      const resp = await fetch(`${KB_API}/import/bulk`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await resp.json().catch(() => ({}));
+      if (!resp.ok) { kbImportErr("入库失败：" + errText(d)); return; }
+      closeKbImport();
+      kbChildren = null;
+      ["kb", "mistakes"].forEach(k => {
+        const sel = document.getElementById(k + "_child");
+        if (sel) { sel.innerHTML = '<option value="">全部</option>'; sel.dataset.filled = ""; }
+      });
+      await kbEnsureChildren();
+      kbRefreshAll();
+    } catch (e) {
+      kbImportErr("入库失败：" + (e && e.message ? e.message : e));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "确认入库";
+    }
+  }
+
+  /* 初始加载：先把两个库的视图渲染出来，再按地址栏 # 恢复栏目（刷新停在原处） */
+  kbInitTabs();
   (function () {
     const h = (location.hash || "").replace("#", "");
     switchView(VIEWS.includes(h) ? h : "users");

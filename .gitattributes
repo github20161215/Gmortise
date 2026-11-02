@@ -1,0 +1,7 @@
+# 统一换行，避免 .sh 在 Linux/容器里因 CRLF 报 bad interpreter
+*.sh text eol=lf
+*.py text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.conf text eol=lf

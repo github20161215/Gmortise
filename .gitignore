@@ -12,11 +12,16 @@ teacher.env
 *.err
 __pycache__/
 *.pyc
-token-svc/port.txt
-token-svc/interface_port.txt
-token-svc/pid.txt
-token-svc/interface_pid.txt
-token-svc/uploads/
+# 端口/进程标记（写在各自业务目录里）
+backend/port.txt
+backend/pid.txt
+backend/interface_port.txt
+backend/interface_pid.txt
+interface/interface_port.txt
+interface/interface_pid.txt
+# 素材库上传文件
+backend/uploads/*
+!backend/uploads/.gitkeep
 
 # ===== IDE =====
 .idea/

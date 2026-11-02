@@ -545,3 +545,55 @@ docker compose restart backend        # 代码有挂载，重启即生效；init
 - 一次只出一道题；不复述孩子长段话；讲解也拆成 2~3 个连续小问答
 - llm_chat 加 max_tokens=300 硬性兜底；前端问候语缩短（「今天想学点什么？跟我说说吧」）
 - 线上实测：开场 32 字、出题 35 字、答对→追问变式 25~26 字，一问一答节奏正常
+
+### 2026-11-02　后台「知识库 / 错题库」并列拆分 + 手动新增（已上线）
+- **后台 index.html**：导航拆成「知识库管理 / 错题库管理」并列（素材库、用户管理顺序不变）；
+  两个视图由同一套 JS 工厂渲染（KB_TABS 配置：kb=knowledge / mistakes=mistake），
+  各自独立统计卡（总数/已掌握/未掌握/涉及学科）、筛选（孩子/学科/掌握/关键词）、分页
+- 错题库特性：默认只看「未掌握」、order=weak 未掌握排前、行内一键「标记掌握」；
+  知识库表头列名随库切换（标题 vs 题目）
+- **新增条目**：后台此前只能改/删不能加（新增只能走 MCP /api/kb/add）——
+  新增 `POST /api/kbadmin/entries`（选孩子→自动反查该 user_id 的 active token），
+  两个库都有「+ 新增」按钮和共用弹窗；PATCH 现在会同步 updated_at
+- 新接口：`GET /api/kbadmin/subjects?kind=&user_id=`（学科下拉）、summary 扩展
+  knowledge/mistake 各自 mastered/unmastered
+- **老师备课拆分（teacher_agent.py build_tutorial）**：
+  ① kb_list kind=knowledge →【教学教材】；② kb_list kind=mistake&only_unmastered →【错题本】；
+  ③ kb_search 两库一起检索。SYSTEM_TMPL 明确：讲新课文照教材，隔几轮从错题本挑一题带她重做
+- 踩坑：user_id 映射——xSx 主 token 是 user_id=12（user），4 是「user1」，3 是 Agent测试；
+  条目建错孩子老师就读不到（按 token 隔离属正确行为）
+- 验证：接口全链（建/列/排序/标记/删除）200；界面 playwright 无报错；
+  线上实测「复习错题」→ 老师精准引用「3/4加1/4算成了多少」（错题 #25，已留给user做种子数据）
+
+### 2026-11-02　知识库批量导入：规则切分 + AI 拆知识点（已上线）
+- 背景：错题可由对话自动 kb_add，知识点是外部资料，需要「灌」进去的通道
+- **后端 backendToolLists.py**：
+  · ark_conf()/ark_chat()：后台复用 teacher.env 的 ARK_API_KEY（同一 bind mount，不另配密钥）
+  · POST /api/kbadmin/import/ai：教材原文 → 豆包拆成 {title,content,answer,analysis,subject,tags}
+    （SPLIT_SYSTEM 提示词：每条一个小知识点、只输出 JSON 数组、宁少不滥；parse_items 容忍 ```json 包裹）
+  · POST /api/kbadmin/import/bulk：预览确认后批量入库（executemany，kind_source='import'，上限 200 条）
+  · 抽出 resolve_owner()：create/bulk 共用的 user_id↔token 反查
+- **前端 index.html**：两个库的工具栏都加「批量导入」；弹窗 = 选孩子/类型/学科/标签 + 贴原文（2 万字上限）
+  + 四种切分（空行 / 编号 1.2. / 章节第X课 / AI）→ 预览表格逐格可改、可删行 → 确认入库
+- 验证：AI 拆「分数加减法」段落 → 2 条（同分母/异分母，各带讲解+结论+易错点）质量很好；
+  bulk inserted=2（已入user知识库做种子）；UI 两路径 playwright 无报错，预览排版正常
+
+### 2026-11-02　边生成边说：对话全链路流式化（已上线）
+- 需求：AI 别等整段文字再说话，孩子等太久
+- **后端 teacher_agent.py**：
+  · 新增 POST /api/chat_stream（SSE）：meta(认人) → s(一句) → done；豆包 stream=true 逐字收，
+    SentenceStream 边收边切句（第一句 10 字就切、之后 22 字、无标点 60 字硬切），一句一个事件；
+    [EMO:xxx]/[happy]/全角括号都认（模型爱漏 EMO:，顺带修了标记会被念出来的 bug，clean_reply 再兜底）
+  · 查库问题先跑一轮工具再流式答复；模型若判断不用查库直接回答，那轮内容直接当结果用（省一次往返）
+  · 新增 POST /api/warm：进课堂就预读知识库/错题本，第一句话不用等备课
+  · 方舟调用改 http.client 长连接复用（_ark_post，每线程一条），首字快 0.3~0.5s；
+    中断/出错时 _ark_drop 防脏连接
+- **前端 teacher.html**：
+  · ask() 改走 chat_stream，收到一句就 speechPush 进朗读队列；下一句的语音请求在上一句
+    还在播时就先发出（预取），播完无缝接上（实测两句间 0 间隔）
+  · speak() 拆成 speakOne/speechStart/speechPush/speechEnd/pumpQueue；finishSpeak 收尾
+  · 流式不可用自动退回 /api/chat 整段模式
+  · **修 bug**：老师说话时 startListen 的提前定时器会把状态抢回「聆听中」（还抢麦克风），
+    startListen 加 A.speaking 守卫
+- 实测：备课已缓存时首句 0.6~1.4s 就到（原来整段 2~3s + TTS 0.5~2.8s）；打断、查库、
+  兜底链路全通，pageerror 0

@@ -18,7 +18,9 @@ import re
 import json
 import time
 import base64
+import ssl
 import threading
+import http.client
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -26,7 +28,7 @@ from typing import TypedDict, Optional
 
 import uvicorn
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
@@ -271,6 +273,55 @@ class MCPClient:
 # ============================================================================
 # 豆包（火山方舟，OpenAI 兼容）
 # ============================================================================
+_ARK_U = urllib.parse.urlsplit(ARK_BASE_URL.rstrip("/"))
+_ARK_PATH = (_ARK_U.path or "") + "/chat/completions"
+_ark_local = threading.local()          # 每个线程一条长连接，省掉每轮 TLS 握手
+
+
+def _ark_drop():
+    conn = getattr(_ark_local, "conn", None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    _ark_local.conn = None
+
+
+def _ark_post(body, timeout=60, retry=True):
+    """向方舟发 POST，尽量复用连接（首字能快 0.3~0.5s）。"""
+    payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + ARK_API_KEY,
+        "Accept": "text/event-stream" if body.get("stream") else "application/json",
+    }
+    host = _ARK_U.hostname
+    port = _ARK_U.port or (443 if _ARK_U.scheme == "https" else 80)
+    conn = getattr(_ark_local, "conn", None)
+    try:
+        if conn is None:
+            if _ARK_U.scheme == "https":
+                conn = http.client.HTTPSConnection(host, port, timeout=timeout,
+                                                   context=ssl.create_default_context())
+            else:
+                conn = http.client.HTTPConnection(host, port, timeout=timeout)
+            _ark_local.conn = conn
+        conn.timeout = timeout
+        conn.request("POST", _ARK_PATH, body=payload, headers=headers)
+        resp = conn.getresponse()
+    except (OSError, http.client.HTTPException) as e:
+        _ark_drop()
+        if retry:                       # 连接被对端收了，换一条再来一次
+            return _ark_post(body, timeout, retry=False)
+        raise RuntimeError(f"豆包连不上：{e}")
+    if resp.status != 200:
+        detail = resp.read().decode("utf-8", "replace")[:300]
+        _ark_drop()
+        raise RuntimeError(f"豆包调用失败 HTTP {resp.status}：{detail}")
+    return conn, resp
+
+
 def llm_chat(messages, tools=None, timeout=60):
     body = {
         "model": ARK_MODEL,
@@ -282,35 +333,209 @@ def llm_chat(messages, tools=None, timeout=60):
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        ARK_BASE_URL.rstrip("/") + "/chat/completions",
-        data=data, method="POST",
-        headers={"Content-Type": "application/json", "Authorization": "Bearer " + ARK_API_KEY},
-    )
     try:
-        with _OPENER.open(req, timeout=timeout) as resp:
-            obj = json.loads(resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:300]
-        raise RuntimeError(f"豆包调用失败 HTTP {e.code}：{detail}")
+        _, resp = _ark_post(body, timeout)
+        obj = json.loads(resp.read().decode("utf-8", "replace"))
+    except RuntimeError:
+        raise
+    except Exception as e:
+        _ark_drop()
+        raise RuntimeError(f"豆包调用失败：{e}")
     choices = obj.get("choices") or []
     if not choices:
         raise RuntimeError(f"豆包返回空结果：{str(obj)[:200]}")
     return choices[0].get("message") or {}
 
 
+def llm_stream(messages, tools=None, timeout=60):
+    """逐段返回豆包的输出（OpenAI 兼容 SSE）。
+
+    与 llm_chat 的区别只在于 stream=True：前端/后端不必等整段话生成完，
+    第一句一到就能去合成语音，孩子听到第一声的时间能砍掉一大半。
+    """
+    body = {
+        "model": ARK_MODEL,
+        "messages": messages,
+        "temperature": 0.6,
+        "max_tokens": 300,
+        "thinking": {"type": "disabled"},
+        "stream": True,
+    }
+    if tools:
+        body["tools"] = tools
+        body["tool_choice"] = "auto"
+    conn, resp = _ark_post(body, timeout)
+    done = False
+    try:
+        for raw in resp:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            chunk = line[5:].strip()
+            if chunk == "[DONE]":
+                for _tail in resp:              # 尾部读完，连接才好复用
+                    pass
+                done = True
+                break
+            try:
+                obj = json.loads(chunk)
+            except Exception:
+                continue
+            for ch in (obj.get("choices") or []):
+                piece = (ch.get("delta") or {}).get("content")
+                if piece:
+                    yield piece
+    finally:
+        if not done:                            # 中途被打断，别把脏连接留给下一轮
+            _ark_drop()
+
+
+_SENT_ENDS = "。！？!?\n"
+_SOFT_ENDS = "，,；;：:"
+
+
+class SentenceStream:
+    """把流式文字攒成一句一句，边收边说。
+
+    - 第一句尽量早吐（逗号也算切点，约 10 字就切），让孩子快点听到声音
+    - 后面的句子凑长一点再切（22 字），避免碎成一片、听着断断续续
+    - 开头的 [EMO:xxx] 标记要先摘掉，不能念出来
+    """
+
+    def __init__(self):
+        self.buf = ""
+        self.emo = "idle"
+        self._emo_ok = False
+        self._first = True
+
+    def feed(self, piece: str) -> list:
+        self.buf += piece or ""
+        return self._drain(False)
+
+    def flush(self) -> list:
+        out = self._drain(True)
+        rest = self.buf.strip()
+        self.buf = ""
+        if rest:
+            rest = clean_reply(rest)
+            if rest:
+                out.append(rest)
+        return out
+
+    def _strip_emo(self):
+        if self._emo_ok:
+            return
+        b = self.buf.lstrip()
+        self.buf = b
+        if b.startswith("["):
+            m = _EMO_RE.match(b)
+            if m and m.group(1).lower() in EMOTIONS:
+                self.emo = m.group(1).lower()
+                self.buf = b[m.end():]
+                self._emo_ok = True
+                return
+            if "]" not in b[:16] and len(b) <= 16:
+                return                      # 标记还没收齐，再等等
+            self._emo_ok = True             # 不是合法标记，当普通文字处理
+            return
+        self._emo_ok = True
+
+    def _drain(self, force: bool) -> list:
+        out = []
+        while True:
+            self._strip_emo()
+            if not self._emo_ok:
+                break
+            buf = self.buf.lstrip()
+            self.buf = buf
+            if not buf.strip():
+                break
+            cut = -1
+            need = 10 if self._first else 22
+            for i, ch in enumerate(buf):
+                if ch in _SENT_ENDS:
+                    cut = i + 1
+                    break
+                if ch in _SOFT_ENDS and i + 1 >= need:
+                    cut = i + 1
+                    break
+            if cut < 0:
+                if force:
+                    cut = len(buf)
+                elif len(buf) >= 60:        # 一直没有标点，硬切，别憋着
+                    cut = len(buf)
+                else:
+                    break
+            while cut < len(buf) and buf[cut] in "”’」』）)】":
+                cut += 1
+            seg, self.buf = buf[:cut], buf[cut:]
+            self._first = False
+            seg = clean_reply(seg.strip())
+            if seg:
+                out.append(seg)
+            if not self.buf.strip():
+                if force:
+                    self.buf = ""
+                    break
+                break
+        return out
+
+    def emotion_of(self, text: str) -> str:
+        return refine_emotion(self.emo, text)
+
+
+def build_system(child: str, tutorial: str, token: str) -> str:
+    """拼系统提示词（node_teach 和流式接口共用一份，避免两边跑偏）。"""
+    system = SYSTEM_TMPL.format(child=child or CHILD_NAME, tutorial=tutorial or "（空）")
+    try:
+        instructions = get_mcp(token).instructions
+    except Exception:
+        instructions = ""
+    if instructions:
+        system += "\n" + instructions
+    return system
+
+
+def ensure_system(messages: list, child: str, tutorial: str, token: str) -> list:
+    """system 提示词一定放最前面（chat 端会先塞 user，不能只看列表是否为空）。"""
+    if messages and messages[0].get("role") == "system":
+        return messages
+    return [{"role": "system", "content": build_system(child, tutorial, token)}] + list(messages)
+
+
+def run_tool_calls(messages: list, tool_calls: list, used: list, token: str) -> list:
+    """执行模型要求的 MCP 工具，结果按 role=tool 回填。"""
+    for tc in (tool_calls or []):
+        fn = tc.get("function") or {}
+        name = fn.get("name") or ""
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except Exception:
+            args = {}
+        try:
+            result = get_mcp(token).call(name, args)
+        except Exception as e:
+            result = f"工具调用失败：{e}"
+        used.append(name)
+        messages.append({
+            "role": "tool",
+            "tool_call_id": tc.get("id") or name,
+            "content": (result or "")[:3000],
+        })
+    return messages
+
+
 EMOTIONS = ("idle", "happy", "thinking", "explain", "encourage", "oops")
-_EMO_RE = re.compile(r"^\s*\[EMO:\s*([a-zA-Z]+)\s*\]\s*", re.I)
+_EMO_RE = re.compile(r"^\s*[\[【]\s*(?:EMO\s*[:：]\s*)?([a-zA-Z]+)\s*[\]】]\s*", re.I)
+# 模型偶尔漏掉 EMO: 写成 [happy]，或者用全角括号；两种都认
 
 
 def split_emotion(text: str):
-    """模型回复以 [EMO:xxx] 开头时，取出表情并把标记去掉。"""
+    """模型回复以 [EMO:xxx]/[xxx] 开头时，取出表情并把标记去掉。"""
     text = (text or "").strip()
     m = _EMO_RE.match(text)
-    if m:
-        emo = m.group(1).lower()
-        return (emo if emo in EMOTIONS else "idle"), text[m.end():].strip()
+    if m and m.group(1).lower() in EMOTIONS:
+        return m.group(1).lower(), text[m.end():].strip()
     return "idle", text
 
 
@@ -348,6 +573,9 @@ def clean_reply(text: str) -> str:
     t = re.sub(r"^\s*[-*_]{3,}\s*$", "", t, flags=re.M)   # 去掉 --- 分隔线
     t = re.sub(r"\*\*(.+?)\*\*", r"\1", t)               # 去掉 **加粗**
     t = re.sub(r"^\s*[-*+]\s+", "", t, flags=re.M)       # 去掉 - 列表符
+    # 残留的 [EMO:xxx] / [happy] 标记不能念给孩子听
+    t = re.sub(r"[\[【]\s*(?:EMO\s*[:：]\s*)?(?:idle|happy|thinking|explain|encourage|oops)\s*[\]】]",
+               "", t, flags=re.I)
     t = re.sub(r"\n{3,}", "\n\n", t)
     return t.strip()
 
@@ -356,11 +584,12 @@ def clean_reply(text: str) -> str:
 # 知识库教程
 # ============================================================================
 def build_tutorial(query: str, mcp: MCPClient) -> dict:
-    """从 MCP 知识库取教材：全部条目做课程大纲 + 按 query 检索相关条目。"""
+    """从 MCP 取备课材料：知识库做教材大纲 + 错题库挑薄弱点 + 按问题检索相关条目。"""
     parts, source = [], "kb"
 
+    # 1) 知识库（知识点/教程）→ 教材大纲
     try:
-        raw = mcp.call("kb_list", {"limit": 30})
+        raw = mcp.call("kb_list", {"kind": "knowledge", "limit": 30})
         data = json.loads(raw) if raw else {}
         items = data.get("items") or []
         if items:
@@ -368,12 +597,28 @@ def build_tutorial(query: str, mcp: MCPClient) -> dict:
             for it in items[:30]:
                 t = (it.get("title") or "").strip()
                 subj = (it.get("subject") or "").strip()
-                kind = "错题" if it.get("kind") == "mistake" else "知识点"
-                lines.append(f"- [{kind}]{('（' + subj + '）') if subj else ''}{t}")
-            parts.append("【已有学习记录】\n" + "\n".join(lines))
+                lines.append(f"- {('（' + subj + '）') if subj else ''}{t}")
+            parts.append("【教学教材（知识点库，讲新课优先照着这些讲）】\n" + "\n".join(lines))
     except Exception as e:
-        parts.append(f"（读取学习记录失败：{e}）")
+        parts.append(f"（读取知识库失败：{e}）")
 
+    # 2) 错题库（还没掌握的）→ 温习清单
+    try:
+        raw = mcp.call("kb_list", {"kind": "mistake", "only_unmastered": True, "limit": 10})
+        data = json.loads(raw) if raw else {}
+        items = data.get("items") or []
+        if items:
+            lines = []
+            for it in items[:10]:
+                t = (it.get("title") or "").strip()
+                snip = (it.get("snippet") or "").strip()
+                lines.append(f"- {t}" + (f"｜{snip}" if snip else ""))
+            parts.append(
+                "【错题本（她还没攻克的，隔几轮自然地挑一个带她重做一遍）】\n" + "\n".join(lines))
+    except Exception:
+        pass
+
+    # 3) 和这次问题相关的条目（两个库一起搜）
     try:
         q = (query or "").strip()[:60] or "知识点"
         raw = mcp.call("kb_search", {"query": q, "limit": 5})
@@ -507,9 +752,10 @@ SYSTEM_TMPL = """你是{child}的小学老师，一位温柔、有耐心、说�
 5. 称呼孩子时直接用名字「{child}」，像家里人一样亲；不要叫「孩子」「小朋友」「同学」「同学你」。
 
 关于教材（这条最重要）：
-下面是这个孩子已有的学习资料，**只作参考，绝不是限制**。
-孩子想学的内容这里没有时，你直接用通用的中小学知识讲、出题。
-永远不要说「知识库里没有」「没有找到相关题目」——那会让孩子失望，直接教就好。
+下面是两份材料：知识库是这个孩子的教材（知识点/教程），错题本是她还没攻克的内容。
+- 讲新课时优先照着「教学教材」讲，孩子想学的内容这里没有时，直接用通用的中小学知识讲
+- 「错题本」里的题隔几轮就自然地带她重做一个，做对了就在后台标记掌握的那条上多来几个变式
+- 永远不要说「知识库里没有」「没有找到相关题目」——那会让孩子失望，直接教就好。
 
 {tutorial}
 """
@@ -530,17 +776,8 @@ def node_teach(state: TeachState) -> dict:
     """调豆包：可能直接回复，也可能要求调工具。"""
     token = state.get("token")
     messages = list(state.get("messages") or [])
-    # system 提示词一定要在最前面（chat 端会先塞一条 user，不能只看 messages 是否为空）
-    if not messages or messages[0].get("role") != "system":
-        system = SYSTEM_TMPL.format(child=state.get("child") or CHILD_NAME,
-                                    tutorial=state.get("tutorial") or "（空）")
-        try:
-            instructions = get_mcp(token).instructions
-        except Exception:
-            instructions = ""
-        if instructions:
-            system += "\n" + instructions
-        messages = [{"role": "system", "content": system}] + messages
+    messages = ensure_system(messages, state.get("child") or CHILD_NAME,
+                             state.get("tutorial") or "（空）", token)
 
     tools = get_openai_tools(token) if state.get("use_tools") else []
     msg = llm_chat(messages, tools=tools or None)
@@ -726,6 +963,140 @@ def chat(req: ChatReq):
         "tutorial_source": out.get("tutorial_source") or "kb",
         "elapsed": round(time.time() - t0, 2),
     }
+
+
+def _sse(obj: dict) -> str:
+    return "data: " + json.dumps(obj, ensure_ascii=False) + "\n\n"
+
+
+@app.post("/api/chat_stream")
+def chat_stream(req: ChatReq):
+    """边生成边播：豆包吐出第一句就推给前端，前端立刻合成语音。
+
+    事件（SSE，每行 data: {json}）：
+      {"type":"meta","child":...}                     —— 认人
+      {"type":"s","text":...,"em":...}                —— 一个可朗读的句子
+      {"type":"done","reply":...,"emotion":...}       —— 全部结束
+      {"type":"error","error":...}
+    """
+    text = (req.message or "").strip()
+    if not text:
+        return JSONResponse({"error": "消息不能为空"}, status_code=400)
+    bad, who = gate(req.token)
+    if bad is not None:
+        return bad
+    if not ARK_API_KEY:
+        return JSONResponse({"error": "缺少 ARK_API_KEY"}, status_code=500)
+
+    token = (req.token or "").strip() or MCP_TOKEN
+    child = who.get("child") or CHILD_NAME
+    tid = thread_of(req.token, who, req.session_id)
+    cfg = {"configurable": {"thread_id": tid}}
+    history, tutorial = [], ""
+    try:
+        prev = GRAPH.get_state(cfg)
+        if prev and prev.values:
+            history = list(prev.values.get("messages") or [])
+            tutorial = prev.values.get("tutorial") or ""
+    except Exception:
+        pass
+    use_tools = needs_tools(text)
+    messages = list(history) + [{"role": "user", "content": text}]
+
+    def gen():
+        t0 = time.time()
+        used = []
+        yield _sse({"type": "meta", "child": child})
+        try:
+            tut = tutorial
+            if not tut:
+                try:
+                    tut = build_tutorial(text, get_mcp(token))["text"]
+                except Exception as e:
+                    tut = f"（知识库暂时连不上：{e}。先用你熟悉的通用小学内容教学。）"
+            msgs = ensure_system(messages, child, tut, token)
+
+            # 要查库时先跑一轮工具（这轮不念给孩子听），再流式出答复
+            pre = ""
+            if use_tools:
+                msg = llm_chat(msgs, tools=get_openai_tools(token) or None)
+                if msg.get("tool_calls"):
+                    msgs = list(msgs) + [{"role": "assistant",
+                                          "content": msg.get("content") or "",
+                                          "tool_calls": msg["tool_calls"]}]
+                    msgs = run_tool_calls(msgs, msg["tool_calls"], used, token)
+                    yield _sse({"type": "stage", "stage": "tools"})
+                else:
+                    # 模型觉得不用查库、直接回答了：这段别丢，省一次往返
+                    pre = (msg.get("content") or "").strip()
+
+            splitter = SentenceStream()
+            full = []
+
+            def emit(seg):
+                emo = splitter.emotion_of(seg)
+                full.append(seg)
+                return _sse({"type": "s", "text": seg, "em": emo})
+
+            for piece in ([pre] if pre else llm_stream(msgs)):
+                for seg in splitter.feed(piece):
+                    yield emit(seg)
+            for seg in splitter.flush():
+                yield emit(seg)
+
+            reply = "".join(full).strip() or "（老师没说话，再问一次试试）"
+            emo = refine_emotion(splitter.emo, reply)
+
+            saved = list(msgs) + [{"role": "assistant", "content": reply}]
+            try:
+                GRAPH.update_state(cfg, {
+                    "token": token, "child": child, "session_id": tid,
+                    "messages": saved, "reply": reply, "emotion": emo,
+                    "tutorial": tut, "tutorial_source": "kb",
+                    "tools_used": used, "tool_rounds": 0,
+                }, as_node="teach")
+            except Exception:
+                pass
+            yield _sse({"type": "done", "reply": reply, "emotion": emo,
+                        "tools_used": used, "elapsed": round(time.time() - t0, 2)})
+        except Exception as e:
+            yield _sse({"type": "error", "error": f"{type(e).__name__}: {e}"[:300]})
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache, no-transform",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",          # 让 nginx 别攒着，攒着就白流了
+    })
+
+
+@app.post("/api/warm")
+def warm(req: ChatReq):
+    """提前把备课材料（知识库/错题本）读好，省掉孩子第一句话的等待。"""
+    bad, who = gate(req.token)
+    if bad is not None:
+        return bad
+    token = (req.token or "").strip() or MCP_TOKEN
+    tid = thread_of(req.token, who, req.session_id)
+    cfg = {"configurable": {"thread_id": tid}}
+    tutorial = ""
+    try:
+        prev = GRAPH.get_state(cfg)
+        if prev and prev.values:
+            tutorial = prev.values.get("tutorial") or ""
+    except Exception:
+        pass
+    if tutorial:
+        return {"ok": True, "cached": True, "chars": len(tutorial)}
+    try:
+        tutorial = build_tutorial("", get_mcp(token))["text"]
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:150]}
+    try:
+        GRAPH.update_state(cfg, {"tutorial": tutorial, "tutorial_source": "kb"},
+                           as_node="load_tutorial")
+    except Exception:
+        pass
+    return {"ok": True, "cached": False, "chars": len(tutorial)}
 
 
 # ============================================================================

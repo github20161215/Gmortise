@@ -34,13 +34,17 @@ def api_base():
     if base:
         return base.rstrip("/")
     port = "8000"
-    try:
-        with open(os.path.join(BASE_DIR, "port.txt"), "r", encoding="utf-8") as f:
-            p = f.read().strip()
+    # 代码按业务分目录后，本机同跑时端口文件落在 ../backend/ 下
+    for _cand in (os.path.join(BASE_DIR, "port.txt"),
+                  os.path.join(BASE_DIR, os.pardir, "backend", "port.txt")):
+        try:
+            with open(_cand, "r", encoding="utf-8") as f:
+                p = f.read().strip()
             if p.isdigit():
                 port = p
-    except OSError:
-        pass
+                break
+        except OSError:
+            continue
     return "http://127.0.0.1:" + port
 
 

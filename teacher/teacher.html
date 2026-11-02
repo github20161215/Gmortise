@@ -657,7 +657,10 @@
     src: null,          // 正在播放的 BufferSource
     speaking: false,
     speakSeq: 0,
-    amp: 0
+    amp: 0,
+    queue: [],          // 等待朗读的句子
+    busyPlay: false,    // 有一句正在播
+    streamDone: false   // 这一轮的文字是否已经到齐
   };
 
   function ensureCtx() {
@@ -726,6 +729,9 @@
     if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) {} }
     A.speaking = false;
     A.amp = 0;
+    A.queue = [];
+    A.busyPlay = false;
+    A.streamDone = false;
   }
 
   var STATE_TEXT = {
@@ -763,65 +769,68 @@
     if (ms) setTip._t = setTimeout(function () { tipEl.textContent = ""; }, ms);
   }
 
-  /* ---------------- 老师说话 ---------------- */
-  function speak(text, emotion) {
-    stopSpeak();
-    if (!text) return Promise.resolve();
-    var seq = ++A.speakSeq;
-    A.speaking = true;
-    setState("speaking");
-
-    if (S.ttsMode !== "browser") {
-      return post("api/tts", { text: text, emotion: emotion || "idle" }).then(function (r) {
-        if (seq !== A.speakSeq) return null;
-        if (!r.ok) {
-          return r.json().catch(function () { return {}; }).then(function (d) {
-            if (d.fallback === "browser") S.ttsMode = "browser";
-            throw new Error(d.error || ("HTTP " + r.status));
-          });
-        }
-        return r.blob();
-      }).then(function (blob) {
-        if (seq !== A.speakSeq || !blob) return null;
-        return blob.arrayBuffer();
-      }).then(function (arr) {
-        if (seq !== A.speakSeq || !arr) return null;
-        var ctx = ensureCtx();
-        if (!ctx) throw new Error("no audio ctx");
-        if (ctx.state === "suspended") return ctx.resume().then(function () { return arr; });
-        return arr;
-      }).then(function (arr) {
-        if (seq !== A.speakSeq || !arr) return null;
-        return new Promise(function (resolve) {
-          var ctx = A.ctx;
-          ctx.decodeAudioData(arr, function (audioBuf) {
-            if (seq !== A.speakSeq) { resolve(null); return; }
-                    var src = ctx.createBufferSource();
-            src.buffer = audioBuf;
-            src.connect(A.analyser);
-            A.src = src;
-            A.cancelPlay = function () { resolve(null); };
-            src.onended = function () {
-              if (seq === A.speakSeq) { A.src = null; resolve("end"); }
-            };
-            src.start(0);
-          }, function () { resolve(null); });
+  /* ---------------- 老师说话 ----------------
+     流式播放：模型吐一句就排队一句，下一句的语音在上一句还播着的时候
+     就已经在合成了，孩子听到第一声的时间能从 3 秒多压到 1 秒左右。 */
+  function fetchTts(text, emotion) {
+    return post("api/tts", { text: text, emotion: emotion || "idle" }).then(function (r) {
+      if (!r.ok) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (d.fallback === "browser") S.ttsMode = "browser";
+          throw new Error(d.error || ("HTTP " + r.status));
         });
-      }).then(function (res) {
-        if (res === "end") { finishSpeak(); return; }
-        if (seq !== A.speakSeq) return;
-        return speakBrowser(text, seq);
-      }).catch(function (err) {
-        if (err && err.auth) return null;                 /* 授权没了，别再念了 */
-        console.warn("豆包语音不可用，改用浏览器朗读：", err && err.message);
-        if (seq === A.speakSeq) return speakBrowser(text, seq);
-      });
-    }
-    return speakBrowser(text, seq);
+      }
+      return r.blob();
+    }).then(function (blob) { return blob.arrayBuffer(); });
+  }
+
+  function playBuffer(arr, seq) {
+    return new Promise(function (resolve) {
+      var ctx = ensureCtx();
+      if (!ctx) { resolve(null); return; }
+      ctx.decodeAudioData(arr, function (audioBuf) {
+        if (seq !== A.speakSeq) { resolve(null); return; }
+        var src = ctx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(A.analyser);
+        A.src = src;
+        A.cancelPlay = function () { resolve(null); };
+        src.onended = function () {
+          if (seq === A.speakSeq) { A.src = null; resolve("end"); }
+        };
+        src.start(0);
+      }, function () { resolve(null); });
+    });
+  }
+
+  /* 说一句话：有预取的音频就用预取的，没有就现取 */
+  function speakOne(item, seq) {
+    if (!item || !item.text) return Promise.resolve();
+    if (S.ttsMode === "browser") return speakBrowser(item.text, seq);
+    var bufP = item.audio || fetchTts(item.text, item.emotion);
+    return bufP.then(function (arr) {
+      if (seq !== A.speakSeq || !arr) return null;
+      var ctx = ensureCtx();
+      if (ctx && ctx.state === "suspended") {
+        return ctx.resume().then(function () { return arr; }).catch(function () { return arr; });
+      }
+      return arr;
+    }).then(function (arr) {
+      if (seq !== A.speakSeq || !arr) return null;
+      return playBuffer(arr, seq);
+    }).then(function (res) {
+      if (res === "end") return;
+      if (seq !== A.speakSeq) return;
+      return speakBrowser(item.text, seq);       /* 豆包没声音就用手机自带的 */
+    }).catch(function (err) {
+      if (err && err.auth) return null;
+      console.warn("豆包语音不可用，改用浏览器朗读：", err && err.message);
+      if (seq === A.speakSeq) return speakBrowser(item.text, seq);
+    });
   }
 
   function speakBrowser(text, seq) {
-    if (!("speechSynthesis" in window)) { finishSpeak(); return Promise.resolve(); }
+    if (!("speechSynthesis" in window)) return Promise.resolve();
     return new Promise(function (resolve) {
       var u = new SpeechSynthesisUtterance(text);
       u.lang = "zh-CN";
@@ -835,16 +844,80 @@
         if (/xiaoxiao|xiaoyi|huihui|yaoyao|tingting|female|女/i.test(vs[i].name || "")) { girl = vs[i]; break; }
       }
       if (girl) u.voice = girl; else if (vs[0]) u.voice = vs[0];
-      var done = function () { if (seq === A.speakSeq) finishSpeak(); resolve(); };
+      var done = function () { resolve(); };
       u.onend = done;
       u.onerror = done;
-      try { speechSynthesis.speak(u); } catch (e) { finishSpeak(); resolve(); }
+      try { speechSynthesis.speak(u); } catch (e) { resolve(); }
+    });
+  }
+
+  /* 开始一段话：清空上一段并进入「表达中」 */
+  function speechStart(emotion) {
+    stopSpeak();
+    var seq = ++A.speakSeq;
+    A.speaking = true;
+    A.queue = [];
+    A.busyPlay = false;
+    A.streamDone = false;
+    if (emotion) body.setAttribute("data-emo", emotion);
+    setState("speaking");
+    return seq;
+  }
+
+  /* 往队列里塞一句（顺带把这句的语音先启动合成） */
+  function speechPush(text, emotion, seq) {
+    if (seq !== A.speakSeq) return;
+    text = (text || "").trim();
+    if (!text) return;
+    var item = { text: text, emotion: emotion || "idle" };
+    if (S.ttsMode !== "browser") {
+      item.audio = fetchTts(item.text, item.emotion).catch(function () { return null; });
+    }
+    A.queue.push(item);
+    pumpQueue(seq);
+  }
+
+  /* 这一轮的话到齐了：队列播完就收尾 */
+  function speechEnd(seq) {
+    if (seq !== A.speakSeq) return;
+    A.streamDone = true;
+    if (!A.busyPlay) {
+      if (A.queue.length) pumpQueue(seq);
+      else finishSpeak();
+    }
+  }
+
+  function pumpQueue(seq) {
+    if (A.busyPlay || seq !== A.speakSeq) return;
+    var item = A.queue.shift();
+    if (!item) {
+      if (A.streamDone) finishSpeak();
+      return;
+    }
+    A.busyPlay = true;
+    speakOne(item, seq).then(function () {
+      A.busyPlay = false;
+      if (seq !== A.speakSeq) return;
+      pumpQueue(seq);
+    });
+  }
+
+  /* 一次说完（问候语、整段兜底用） */
+  function speak(text, emotion) {
+    if (!text) return Promise.resolve();
+    var seq = speechStart(emotion);
+    var item = { text: text, emotion: emotion || "idle" };
+    return speakOne(item, seq).then(function () {
+      if (seq !== A.speakSeq) return;
+      finishSpeak();
     });
   }
 
   function finishSpeak() {
     A.speaking = false;
     A.amp = 0;
+    A.queue = [];
+    A.busyPlay = false;
     if (S.state === "speaking") setState(S.on ? "listening" : "idle");
     if (S.on) setTimeout(function () { if (S.on && !S.busy && !rec.active) startListen(); }, 260);
   }
@@ -874,7 +947,8 @@
   }
 
   function startListen() {
-    if (!S.on || S.busy || rec.active) return;
+    /* 老师还在说话时绝不抢麦克风：等说完由 finishSpeak 统一开听 */
+    if (!S.on || S.busy || A.speaking || rec.active) return;
     var ctx = ensureCtx();
     if (!ctx) { setTip("这个浏览器不支持录音", 3000); return; }
     var p = ctx.state === "suspended" ? ctx.resume() : Promise.resolve();
@@ -1004,7 +1078,68 @@
     return btoa(bin);
   }
 
-  /* ---------------- 对话 ---------------- */
+  /* ---------------- 对话（流式：边生成边说） ---------------- */
+  function applySse(raw, cb) {
+    raw.split("\n").forEach(function (line) {
+      line = line.replace(/^data:\s*/, "").trim();
+      if (!line) return;
+      var d;
+      try { d = JSON.parse(line); } catch (e) { return; }
+      if (d.type === "meta") { if (cb.onMeta) cb.onMeta(d); }
+      else if (d.type === "s") { if (cb.onSentence) cb.onSentence(d); }
+      else if (d.type === "done") { if (cb.onDone) cb.onDone(d); }
+      else if (d.type === "error") { if (cb.onError) cb.onError(d.error || "出错了"); }
+    });
+  }
+
+  function streamChat(text, cb) {
+    var payload = { message: text, session_id: sessionId, token: TOKEN };
+    return fetch("api/chat_stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      if (r.status === 401 || r.status === 503) {
+        return r.clone().json().catch(function () { return {}; }).then(function (d) {
+          if (d && d.need_auth) {
+            var e = new Error(d.error || "需要授权");
+            e.auth = true;
+            lock(d.error || "授权已失效，请重新授权", true);
+            throw e;
+          }
+          throw new Error(d.error || ("HTTP " + r.status));
+        });
+      }
+      if (!r.ok) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          throw new Error(d.error || ("HTTP " + r.status));
+        });
+      }
+      if (!r.body || !r.body.getReader) {              /* 老浏览器不支持流式 */
+        return r.text().then(function (raw) { applySse(raw, cb); });
+      }
+      var reader = r.body.getReader();
+      var dec = new TextDecoder("utf-8");
+      var buf = "";
+      function pump() {
+        return reader.read().then(function (res) {
+          if (res.done) {
+            if (buf.trim()) applySse(buf, cb);
+            return;
+          }
+          buf += dec.decode(res.value, { stream: true });
+          var i;
+          while ((i = buf.indexOf("\n\n")) >= 0) {
+            applySse(buf.slice(0, i), cb);
+            buf = buf.slice(i + 2);
+          }
+          return pump();
+        });
+      }
+      return pump();
+    });
+  }
+
   function ask(text) {
     if (!text || S.busy) return;
     S.busy = true;
@@ -1012,26 +1147,73 @@
     stopSpeak();
     setState("thinking");
 
-    post("api/chat", { message: text, session_id: sessionId }).then(function (r) {
+    var seq = 0, started = false, closed = false;
+
+    function begin(em) {
+      if (started) return;
+      started = true;
+      seq = speechStart(em || "idle");
+    }
+
+    streamChat(text, {
+      onMeta: function (d) { if (d && d.child) setChild(d.child); },
+      onSentence: function (d) {
+        if (closed) return;
+        begin(d.em);
+        if (d.em) body.setAttribute("data-emo", d.em);
+        speechPush(d.text, d.em, seq);
+      },
+      onDone: function (d) {
+        if (closed) return;
+        closed = true;
+        if (d && d.child) setChild(d.child);
+        setTip("", 0);
+        if (started) speechEnd(seq);
+        else if (d && d.reply) speak(d.reply, d.emotion);
+        else {
+          setState(S.on ? "listening" : "idle");
+          if (S.on) startListen();
+        }
+      },
+      onError: function (msg) {
+        if (closed) return;
+        closed = true;
+        setState("idle");
+        setCaption("老师这边出了点问题：" + msg, true);
+        setTip("", 0);
+        if (S.on) setTimeout(function () { if (S.on && !S.busy) startListen(); }, 1800);
+      }
+    }).catch(function (err) {
+      if (err && err.auth) return;
+      if (closed) return;
+      closed = true;
+      if (started) { speechEnd(seq); return; }
+      askFallback(text);                       /* 流式走不通 → 退回整段对话 */
+    }).then(function () {
+      S.busy = false;
+      sendBtn.disabled = false;
+    });
+  }
+
+  /* 兜底：老接口，一次拿完整回复再朗读 */
+  function askFallback(text) {
+    return post("api/chat", { message: text, session_id: sessionId }).then(function (r) {
       return r.json().then(function (d) {
         if (!r.ok || d.error) throw new Error(d.error || ("HTTP " + r.status));
         return d;
       });
     }).then(function (data) {
-      if (data.child) setChild(data.child);          /* 后端按 token 报回孩子名字 */
+      if (data.child) setChild(data.child);
       var emo = data.emotion || "idle";
       body.setAttribute("data-emo", emo);
-      setTip("", 0);                                 /* 不给孩子看后台工具调用 */
+      setTip("", 0);
       speak(data.reply, emo);
     }).catch(function (err) {
-      if (err && err.auth) { S.busy = false; sendBtn.disabled = false; return; }
+      if (err && err.auth) return;
       setState("idle");
       setCaption("老师这边出了点问题：" + (err.message || err), true);
       setTip("", 0);
       if (S.on) setTimeout(function () { if (S.on && !S.busy) startListen(); }, 1800);
-    }).then(function () {
-      S.busy = false;
-      sendBtn.disabled = false;
     });
   }
 
@@ -1063,6 +1245,7 @@
     if (!TOKEN) { lock("先输入授权码，才能开始上课"); return; }
     S.on = true;
     updateBtn();
+    warmUp();                 /* 趁问候的几秒钟，先把备课材料读好 */
     /* 必须在点击的同步调用链里解锁音频，否则 iOS 不放声音 */
     unlockAudio().then(function () {
       return getMic().catch(function () { return null; });
@@ -1071,6 +1254,16 @@
       setState("speaking");
       speak(greet(), "happy");
     });
+  }
+
+  /* 预读知识库/错题本：孩子第一句话就不用等了 */
+  function warmUp() {
+    if (!TOKEN) return;
+    fetch("api/warm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "", session_id: sessionId, token: TOKEN })
+    }).catch(function () {});
   }
 
   function endSession() {
@@ -1189,7 +1382,7 @@
     lock("把老师发你的授权码贴进来，就能开始上课啦");
   } else {
     doAuth(TOKEN, true).then(function (ok) {
-      if (!ok) { /* doAuth 里已经 lock 了 */ }
+      if (ok) warmUp();      /* 授权过了就先把备课材料读好 */
     });
   }
 

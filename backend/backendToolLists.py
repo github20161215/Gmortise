@@ -58,6 +58,54 @@ for _k, _env in (("host", "DB_HOST"), ("port", "DB_PORT"), ("user", "DB_USER"),
         DB_CONF[_k] = os.environ[_env].strip()
 
 # 唯一约束冲突等异常，沿用原 sqlite3.IntegrityError 的捕获语义
+
+
+# ----------------------------------------------------------------------------
+# 豆包（方舟 OpenAI 兼容）：后台「AI 拆知识点」用
+# 凭证复用 teacher.env（同一份 bind mount），不额外配一份密钥
+# ----------------------------------------------------------------------------
+def ark_conf():
+    key = (os.environ.get("ARK_API_KEY") or "").strip()
+    model = (os.environ.get("ARK_CHAT_MODEL") or "").strip()
+    base = (os.environ.get("ARK_BASE_URL") or "").strip()
+    if not key:
+        for name in ("teacher.env", ".env"):
+            path = os.path.join(BASE_DIR, name)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line or line.startswith("#") or "=" not in line:
+                            continue
+                        k, v = line.split("=", 1)
+                        k, v = k.strip(), v.strip().strip('"').strip("'")
+                        if k == "ARK_API_KEY" and not key:
+                            key = v
+                        elif k == "ARK_CHAT_MODEL" and not model:
+                            model = v
+                        elif k == "ARK_BASE_URL" and not base:
+                            base = v
+            except OSError:
+                continue
+    return key, model or "doubao-seed-2-0-mini-260428", \
+        (base or "https://ark.cn-beijing.volces.com/api/v3").rstrip("/")
+
+
+def ark_chat(messages, timeout=90, max_tokens=2400, temperature=0.3):
+    key, model, base = ark_conf()
+    if not key:
+        raise RuntimeError("后台没有豆包 ARK_API_KEY（在 teacher.env 里配一行 ARK_API_KEY=...）")
+    body = json.dumps({
+        "model": model, "messages": messages,
+        "temperature": temperature, "max_tokens": max_tokens,
+        "thinking": {"type": "disabled"},
+    }, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        base + "/chat/completions", data=body, method="POST",
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.loads(r.read().decode("utf-8", "replace"))
+    return ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
 IntegrityError = pymysql.err.IntegrityError
 
 
@@ -1062,13 +1110,17 @@ def interface_base():
     if base:
         return base.rstrip("/")
     port = "8001"
-    try:
-        with open(os.path.join(BASE_DIR, "interface_port.txt"), "r", encoding="utf-8") as f:
-            p = f.read().strip()
+    # 代码按业务分目录后，本机同跑两个服务时端口文件落在 ../interface/ 下
+    for _cand in (os.path.join(BASE_DIR, "interface_port.txt"),
+                  os.path.join(BASE_DIR, os.pardir, "interface", "interface_port.txt")):
+        try:
+            with open(_cand, "r", encoding="utf-8") as f:
+                p = f.read().strip()
             if p.isdigit():
                 port = p
-    except OSError:
-        pass
+                break
+        except OSError:
+            continue
     return "http://127.0.0.1:" + port
 
 
@@ -1533,14 +1585,17 @@ def kb_admin_children():
 
 @app.get("/api/kbadmin/summary")
 def kb_admin_summary(user_id: str = ""):
-    """统计卡片：总量 / 知识点 / 错题 / 未掌握。"""
+    """统计卡片：总量 / 知识点 / 错题 / 未掌握（再细分两个库各自的掌握情况）。"""
     conn = db()
     where, params = "", []
     if user_id:
         where, params = " WHERE user_id=%s", [user_id]
     r = run_sql(conn,
         "SELECT COUNT(*), "
-        "SUM(kind='knowledge'), SUM(kind='mistake'), SUM(mastered=0) "
+        "SUM(kind='knowledge'), SUM(kind='mistake'), SUM(mastered=0), "
+        "SUM(kind='knowledge' AND mastered=1), SUM(kind='knowledge' AND mastered=0), "
+        "SUM(kind='mistake' AND mastered=1), SUM(kind='mistake' AND mastered=0), "
+        "COUNT(DISTINCT NULLIF(subject,'')) "
         f"FROM kb_entries{where}", params).fetchone()
     conn.close()
     return {
@@ -1548,7 +1603,35 @@ def kb_admin_summary(user_id: str = ""):
         "knowledge": int(r[1] or 0),
         "mistake": int(r[2] or 0),
         "unmastered": int(r[3] or 0),
+        # 知识库：已掌握 / 未掌握
+        "knowledge_mastered": int(r[4] or 0),
+        "knowledge_unmastered": int(r[5] or 0),
+        # 错题库：已攻克 / 待攻克
+        "mistake_mastered": int(r[6] or 0),
+        "mistake_unmastered": int(r[7] or 0),
+        "subjects": int(r[8] or 0),
     }
+
+
+@app.get("/api/kbadmin/subjects")
+def kb_admin_subjects(kind: str = "", user_id: str = ""):
+    """筛选下拉用：当前库里出现过的学科 + 条数。"""
+    wheres, params = ["subject IS NOT NULL", "subject<>''"], []
+    if kind in ("knowledge", "mistake"):
+        wheres.append("kind=%s")
+        params.append(kind)
+    if user_id:
+        wheres.append("user_id=%s")
+        params.append(user_id)
+    conn = db()
+    try:
+        rows = run_sql(conn,
+            "SELECT subject, COUNT(*) FROM kb_entries WHERE " + " AND ".join(wheres) +
+            " GROUP BY subject ORDER BY COUNT(*) DESC", params).fetchall()
+    except Exception:
+        rows = []
+    conn.close()
+    return {"items": [{"subject": r[0], "count": int(r[1])} for r in rows]}
 
 
 @app.get("/api/kbadmin/entries")
@@ -1558,6 +1641,7 @@ def kb_admin_list(
     kind: str = Query("", description="knowledge | mistake"),
     subject: str = "",
     mastered: str = Query("", description="1=已掌握 0=未掌握"),
+    order: str = Query("", description="weak=未掌握优先"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ):
@@ -1583,9 +1667,11 @@ def kb_admin_list(
     conn = db()
     try:
         total = run_sql(conn, f"SELECT COUNT(*) FROM kb_entries k {where}", params).fetchone()[0]
+        # 错题库默认「还没攻克的排前面」，方便家长一眼看到要盯哪些
+        order_by = "k.mastered ASC, k.id DESC" if order == "weak" else "k.id DESC"
         rows = run_sql(conn,
             f"SELECT {KB_LIST_FIELDS} FROM kb_entries k {where} "
-            "ORDER BY k.id DESC LIMIT %s OFFSET %s",
+            f"ORDER BY {order_by} LIMIT %s OFFSET %s",
             params + [page_size, (page - 1) * page_size]).fetchall()
     except Exception as e:
         conn.close()
@@ -1624,6 +1710,194 @@ def kb_admin_get(entry_id: int):
     }
 
 
+class KbAdminNew(BaseModel):
+    """后台手动新增一条知识/错题（家长填充教材、录错题用）。"""
+    user_id: str = ""
+    token: str = ""
+    kind: str = "knowledge"
+    title: str
+    content: str = ""
+    answer: str = ""
+    analysis: str = ""
+    subject: str = ""
+    tags: str = ""
+    mastered: int = 0
+
+
+class KbImportItem(BaseModel):
+    title: str
+    content: str = ""
+    answer: str = ""
+    analysis: str = ""
+    subject: str = ""
+    tags: str = ""
+
+
+class KbImportAIReq(BaseModel):
+    text: str
+    subject: str = ""
+    max_items: int = 20
+
+
+class KbImportBulkReq(BaseModel):
+    user_id: str = ""
+    token: str = ""
+    kind: str = "knowledge"
+    mastered: int = 0
+    items: list[KbImportItem] = []
+
+
+def resolve_owner(conn, user_id: str, token: str = ""):
+    """后台只让孩子选人，token 这里反查（一个 user_id 只有一个有效 token）。"""
+    user_id = (user_id or "").strip()
+    token = (token or "").strip()
+    if user_id and not token:
+        row = run_sql(conn,
+            "SELECT token FROM tokens WHERE user_id=%s AND status='active' "
+            "ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
+        token = row[0] if row else ""
+    if token and not user_id:
+        row = run_sql(conn, "SELECT user_id FROM tokens WHERE token=%s LIMIT 1", (token,)).fetchone()
+        user_id = row[0] if row else ""
+    return user_id, token
+
+
+@app.post("/api/kbadmin/entries")
+def kb_admin_create(req: KbAdminNew):
+    """新增条目：token 归属按 user_id 反查（后台不让孩子手输 token）。"""
+    title = (req.title or "").strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="标题不能为空")
+    kind = req.kind if req.kind in ("knowledge", "mistake") else "knowledge"
+
+    conn = db()
+    user_id, token = resolve_owner(conn, req.user_id, req.token)
+    if not user_id or not token:
+        conn.close()
+        raise HTTPException(status_code=400, detail="要先选一个孩子（该孩子得已有可用 token）")
+
+    ts = now_iso()
+    try:
+        cur = run_sql(conn,
+            "INSERT INTO kb_entries (user_id,token,kind,title,content,answer,analysis,"
+            "subject,tags,mastered,kind_source,confidence,created_at,updated_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'manual',1,%s,%s)",
+            (user_id, token, kind, title, req.content or "", req.answer or "",
+             req.analysis or "", (req.subject or "").strip(), (req.tags or "").strip(),
+             1 if req.mastered else 0, ts, ts))
+        conn.commit()
+        new_id = cur.lastrowid
+    except Exception as e:
+        conn.rollback()
+        conn.close()
+        raise HTTPException(status_code=500, detail=f"写入失败：{e}"[:200])
+    conn.close()
+    return {"ok": True, "id": new_id}
+
+
+SPLIT_SYSTEM = """你是小学教材整理助手。用户会给你一段教材/讲义原文，请把它拆成一条条可以单独讲授和练习的知识点。
+
+要求：
+1. 每条只讲一个小知识点（例：「同分母分数相加」「be 动词 am/is/are 的用法」）
+2. 字段：title（知识点名称，12 字以内，不加书名号）、content（讲解正文，200 字以内，讲清「是什么、怎么做、为什么」，带一个小例子）、answer（该知识点的核心结论/公式，一句话，没有就空串）、analysis（易错点，一句话，没有就空串）、subject（学科）、tags（2~4 个逗号分隔的标签）
+3. 原文没提到的内容不要编；原文是题目就按「题目+答案+解析」拆
+4. 最多拆 {n} 条，宁少不滥，重复的合并
+5. **只输出 JSON 数组**，不要 Markdown 代码块，不要任何解释文字。格式：
+[{"title":"...","content":"...","answer":"...","analysis":"...","subject":"...","tags":"..."}]"""
+
+
+def parse_items(raw: str, subject: str, limit: int):
+    """把模型输出解析成条目列表：容忍 ```json 包裹、前后废话、字段缺失。"""
+    s = (raw or "").strip()
+    if "[" in s and "]" in s:
+        s = s[s.index("["): s.rindex("]") + 1]
+    try:
+        arr = json.loads(s)
+    except Exception:
+        return []
+    if not isinstance(arr, list):
+        return []
+    out = []
+    for it in arr[:limit]:
+        if not isinstance(it, dict):
+            continue
+        title = str(it.get("title") or "").strip()[:120]
+        if not title:
+            continue
+        out.append({
+            "title": title,
+            "content": str(it.get("content") or "").strip()[:4000],
+            "answer": str(it.get("answer") or "").strip()[:2000],
+            "analysis": str(it.get("analysis") or "").strip()[:2000],
+            "subject": str(it.get("subject") or subject or "").strip()[:60],
+            "tags": str(it.get("tags") or "").strip()[:200],
+        })
+    return out
+
+
+@app.post("/api/kbadmin/import/ai")
+def kb_admin_import_ai(req: KbImportAIReq):
+    """把一段教材原文交给豆包，拆成结构化知识点（结果只做预览，确认后才入库）。"""
+    text = (req.text or "").strip()
+    if len(text) < 20:
+        raise HTTPException(status_code=400, detail="文本太短了，至少贴 20 个字")
+    if len(text) > 20000:
+        text = text[:20000]
+    n = max(1, min(int(req.max_items or 20), 40))
+    msgs = [
+        {"role": "system", "content": SPLIT_SYSTEM.replace("{n}", str(n))},
+        {"role": "user", "content": (f"学科：{req.subject}\n" if req.subject else "") + "原文如下：\n" + text},
+    ]
+    try:
+        raw = ark_chat(msgs)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"AI 拆解失败：{e}"[:200])
+    items = parse_items(raw, req.subject, n)
+    if not items:
+        raise HTTPException(status_code=502, detail="AI 没拆出条目，换「规则切分」或再试一次")
+    return {"items": items, "count": len(items)}
+
+
+@app.post("/api/kbadmin/import/bulk")
+def kb_admin_import_bulk(req: KbImportBulkReq):
+    """批量入库（预览确认后的那一批）。"""
+    if not req.items:
+        raise HTTPException(status_code=400, detail="没有要导入的条目")
+    kind = req.kind if req.kind in ("knowledge", "mistake") else "knowledge"
+    conn = db()
+    user_id, token = resolve_owner(conn, req.user_id, req.token)
+    if not user_id or not token:
+        conn.close()
+        raise HTTPException(status_code=400, detail="要先选一个孩子（该孩子得已有可用 token）")
+    ts = now_iso()
+    rows = []
+    for it in req.items[:200]:
+        title = (it.title or "").strip()
+        if not title:
+            continue
+        rows.append((user_id, token, kind, title[:512], (it.content or "")[:60000],
+                     (it.answer or "")[:5000], (it.analysis or "")[:5000],
+                     (it.subject or "").strip()[:64], (it.tags or "").strip()[:512],
+                     1 if req.mastered else 0, ts, ts))
+    if not rows:
+        conn.close()
+        raise HTTPException(status_code=400, detail="条目都缺标题，没法入库")
+    try:
+        cur = conn.cursor()
+        cur.executemany(
+            "INSERT INTO kb_entries (user_id,token,kind,title,content,answer,analysis,"
+            "subject,tags,mastered,kind_source,confidence,created_at,updated_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'import',1,%s,%s)", rows)
+        conn.commit()
+        inserted = cur.rowcount
+    except Exception as e:
+        conn.rollback()
+        conn.close()
+        raise HTTPException(status_code=500, detail=f"批量入库失败：{e}"[:200])
+    conn.close()
+    return {"ok": True, "inserted": inserted}
+
+
 @app.patch("/api/kbadmin/entries/{entry_id}")
 def kb_admin_update(entry_id: int, req: KbAdminEdit):
     sets, params = [], []
@@ -1639,6 +1913,8 @@ def kb_admin_update(entry_id: int, req: KbAdminEdit):
         params.append(1 if req.mastered else 0)
     if not sets:
         raise HTTPException(status_code=400, detail="没有要修改的字段")
+    sets.append("updated_at=%s")
+    params.append(now_iso())
     conn = db()
     cur = run_sql(conn, f"UPDATE kb_entries SET {', '.join(sets)} WHERE id=%s", params + [entry_id])
     conn.commit()
