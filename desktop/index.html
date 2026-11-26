@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智能体桌面端</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Microsoft YaHei", sans-serif;
+         background: #f5f6f8; color: #1f2329; font-size: 14px; }
+  button { font-family: inherit; cursor: pointer; }
+
+  header { height: 52px; display: flex; align-items: center; gap: 12px;
+           padding: 0 16px; background: #fff; border-bottom: 1px solid #e5e7eb; }
+  .brand { font-size: 15px; font-weight: 600; white-space: nowrap; }
+  #status { font-size: 12px; color: #9aa0a6; white-space: nowrap; }
+  .auth-badge { margin-left: auto; font-size: 12px; color: #6b7280; white-space: nowrap; }
+  .auth-badge.ok { color: #1d9e75; }
+
+  .layout { display: flex; height: calc(100vh - 52px); }
+  aside { width: 232px; flex-shrink: 0; background: #fbfbfc;
+          border-right: 1px solid #e5e7eb; display: flex; flex-direction: column; }
+  .aside-head { display: flex; align-items: center; justify-content: space-between;
+                padding: 14px 14px 10px; }
+  .aside-head span { font-size: 13px; color: #6b7280; }
+  #newBtn { background: #4f7cff; color: #fff; border: none; border-radius: 6px;
+            padding: 5px 11px; font-size: 12px; }
+  #newBtn:hover { background: #3f6ae8; }
+  #sessions { flex: 1; overflow-y: auto; padding: 0 8px; }
+  .session { position: relative; display: flex; align-items: center; gap: 6px;
+             padding: 10px 10px; border-radius: 7px; margin-bottom: 3px; cursor: pointer; }
+  .session:hover { background: #eef1f6; }
+  .session.active { background: #e8efff; }
+  .session .title { flex: 1; min-width: 0; overflow: hidden;
+                    text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .session.active .title { color: #2f5fd0; font-weight: 600; }
+  .session .rename-input { flex: 1; min-width: 0; width: 100%; padding: 2px 6px;
+                           border: 1px solid #4f7cff; border-radius: 4px;
+                           font-size: 13px; font-family: inherit; outline: none; }
+  .session .icon-btn { display: none; border: none; background: transparent;
+                       color: #9aa0a6; font-size: 14px; line-height: 1;
+                       padding: 2px 3px; flex-shrink: 0; }
+  .session:hover .icon-btn { display: block; }
+  .session .icon-btn:hover { color: #4f7cff; }
+  .session .icon-btn.danger:hover { color: #e24b4a; }
+  .aside-foot { padding: 10px 12px; border-top: 1px solid #eef0f2; }
+  #settingsBtn { width: 100%; background: transparent; border: 1px solid #e0e4ea;
+                 border-radius: 7px; padding: 8px 0; font-size: 13px; color: #4b5563; }
+  #settingsBtn:hover { background: #eef1f6; }
+
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+  #chatTitle { height: 46px; display: flex; align-items: center; padding: 0 20px;
+               border-bottom: 1px solid #eef0f2; font-size: 14px; font-weight: 600; }
+  #messages { flex: 1; overflow-y: auto; padding: 20px 24px; }
+  .bubble { max-width: 76%; margin-bottom: 16px; line-height: 1.7; white-space: pre-wrap;
+            word-break: break-word; padding: 10px 14px; border-radius: 10px; font-size: 14px; }
+  .bubble.user { background: #4f7cff; color: #fff; margin-left: auto; }
+  .bubble.assistant { background: #fff; border: 1px solid #e8ebef; }
+  .bubble .att-line { font-size: 12px; opacity: .85; margin-top: 4px; }
+  .empty { color: #b0b6bf; text-align: center; margin-top: 30vh; }
+
+  .composer { border-top: 1px solid #e5e7eb; padding: 12px 20px 16px; background: #fff;
+              transition: box-shadow .15s; }
+  .composer.dragging { box-shadow: inset 0 0 0 2px #4f7cff; background: #f4f7ff; }
+  .composer-row { display: flex; gap: 10px; align-items: flex-end; }
+  #input { flex: 1; min-height: 42px; max-height: 140px; resize: vertical;
+           padding: 10px 12px; border: 1px solid #d8dce2; border-radius: 8px;
+           font-size: 14px; font-family: inherit; outline: none; line-height: 1.5; }
+  #input:focus { border-color: #4f7cff; }
+  #sendBtn { height: 42px; padding: 0 20px; background: #4f7cff; color: #fff;
+             border: none; border-radius: 8px; font-size: 14px; }
+  #sendBtn:hover { background: #3f6ae8; }
+  #sendBtn:disabled { background: #b9c8f5; cursor: not-allowed; }
+  .hint { font-size: 11px; color: #b0b6bf; margin-top: 6px; }
+
+  #attBar { display: none; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  #attBar.show { display: flex; }
+  .att-chip { display: flex; align-items: center; gap: 6px; font-size: 12px;
+              background: #eef1f6; border: 1px solid #dde3ec; border-radius: 6px;
+              padding: 4px 8px; max-width: 260px; }
+  .att-chip .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .att-chip .size { color: #9aa0a6; flex-shrink: 0; }
+  .att-chip .rm { border: none; background: transparent; color: #9aa0a6;
+                  font-size: 13px; line-height: 1; padding: 0; }
+  .att-chip .rm:hover { color: #e24b4a; }
+
+  .drop-mask { display: none; position: absolute; inset: 0; z-index: 5;
+               background: rgba(79,124,255,.08); border: 2px dashed #4f7cff;
+               border-radius: 8px; align-items: center; justify-content: center;
+               font-size: 15px; color: #2f5fd0; background-color: rgba(255,255,255,.9);
+               pointer-events: none; }
+  main.dragging .drop-mask { display: flex; }
+
+  .modal-mask { display: none; position: fixed; inset: 0; z-index: 20;
+                background: rgba(15,23,42,.4); align-items: center; justify-content: center; }
+  .modal-mask.show { display: flex; }
+  .modal { width: 420px; background: #fff; border-radius: 10px; padding: 22px 24px;
+           box-shadow: 0 12px 40px rgba(15,23,42,.18); }
+  .modal h3 { margin: 0 0 6px; font-size: 15px; }
+  .modal .desc { font-size: 12px; color: #9aa0a6; margin-bottom: 14px; }
+  .modal label { display: block; font-size: 12px; color: #6b7280; margin-bottom: 6px; }
+  .modal input { width: 100%; padding: 8px 10px; border: 1px solid #d8dce2;
+                 border-radius: 6px; font-size: 13px; outline: none; }
+  .modal input:focus { border-color: #4f7cff; }
+  .modal .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+  .modal .btns button { border-radius: 7px; padding: 7px 16px; font-size: 13px; }
+  #cancelSet { background: #fff; border: 1px solid #d8dce2; color: #4b5563; }
+  #saveSet { background: #4f7cff; border: none; color: #fff; }
+  #saveSet:hover { background: #3f6ae8; }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">智能体桌面端</span>
+  <span id="status">后端检测中…</span>
+  <span id="authBadge" class="auth-badge"></span>
+</header>
+
+<div class="layout">
+  <aside>
+    <div class="aside-head">
+      <span>会话列表</span>
+      <button id="newBtn">+ 新建</button>
+    </div>
+    <div id="sessions"></div>
+    <div class="aside-foot">
+      <button id="settingsBtn">⚙ 设置</button>
+    </div>
+  </aside>
+
+  <main id="mainArea">
+    <div id="chatTitle">未选择会话</div>
+    <div id="messages">
+      <div class="empty">新建或选择一个会话开始对话</div>
+    </div>
+    <div class="drop-mask">松开鼠标，添加附件</div>
+    <div class="composer" id="composer">
+      <div id="attBar"></div>
+      <div class="composer-row">
+        <textarea id="input" placeholder="输入消息，Ctrl+Enter 发送；也可直接把文件拖进来"></textarea>
+        <button id="sendBtn">发送</button>
+      </div>
+      <div class="hint">会话列表与消息存在本机；后端重启会丢失对话上下文（需持久化 checkpointer 才能跨重启保留）。</div>
+    </div>
+  </main>
+</div>
+
+<div class="modal-mask" id="modalMask">
+  <div class="modal">
+    <h3>设置</h3>
+    <div class="desc">身份 token 用于后端识别用户身份（token 前 10 位 + 会话号 = 对话线程），所有会话共用。</div>
+    <label for="setToken">身份 token</label>
+    <input id="setToken" type="text" placeholder="填写后端分配的 token" autocomplete="off">
+    <div id="modelRow" style="display:none; margin-top:14px;">
+      <label for="setModel">模型（.env 里配了 API_KEY 的套件）</label>
+      <select id="setModel" style="width:100%; padding:8px 10px; border:1px solid #d8dce2;
+              border-radius:6px; font-size:13px; outline:none; font-family:inherit;
+              background:#fff;"></select>
+      <div class="desc" style="margin-top:6px; margin-bottom:0;">切换后下一次对话即用新模型；下拉列表来自 .env 里的模型套件。</div>
+    </div>
+    <div class="btns">
+      <button id="cancelSet">取消</button>
+      <button id="saveSet">保存</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var API = "http://127.0.0.1:8300";
+  var K_TOKEN = "dt_token", K_SESSIONS = "dt_sessions", K_CURRENT = "dt_current", K_MODEL = "dt_model";
+  var MAX_ATT_MB = 20;
+
+  var sessionsEl = document.getElementById("sessions");
+  var messagesEl = document.getElementById("messages");
+  var chatTitle = document.getElementById("chatTitle");
+  var inputEl = document.getElementById("input");
+  var sendBtn = document.getElementById("sendBtn");
+  var statusEl = document.getElementById("status");
+  var authBadge = document.getElementById("authBadge");
+  var mainArea = document.getElementById("mainArea");
+  var composer = document.getElementById("composer");
+  var attBar = document.getElementById("attBar");
+  var modalMask = document.getElementById("modalMask");
+  var setTokenEl = document.getElementById("setToken");
+  var modelRow = document.getElementById("modelRow");
+  var setModelEl = document.getElementById("setModel");
+
+  function load(key, fallback) {
+    try { var v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; }
+    catch (e) { return fallback; }
+  }
+  function save(key, val) {
+    try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+  }
+
+  var state = {
+    token: load(K_TOKEN, ""),
+    sessions: load(K_SESSIONS, []),
+    current: load(K_CURRENT, ""),
+    model: load(K_MODEL, "")
+  };
+  var pending = [];   // 待发送附件 [{name, mime, size, base64}]
+
+  function saveLocal() {
+    save(K_TOKEN, state.token);
+    save(K_SESSIONS, state.sessions);
+    save(K_CURRENT, state.current);
+    save(K_MODEL, state.model);
+  }
+
+  /* 桌面壳（pywebview）桥：状态落盘 desktop/data/desktop_state.json；
+     浏览器直接打开时无桥，退回 localStorage 单轨。 */
+  function bridge() {
+    return (window.pywebview && window.pywebview.api &&
+            window.pywebview.api.load_state) ? window.pywebview.api : null;
+  }
+
+  function persist() {
+    saveLocal();
+    var api = bridge();
+    if (api) {
+      try {
+        api.save_state(JSON.stringify({
+          token: state.token, sessions: state.sessions, current: state.current,
+          profile: state.model
+        }));
+      } catch (e) {}
+    }
+  }
+
+  function loadFromDisk() {
+    var api = bridge();
+    if (!api) return;
+    api.load_state().then(function (txt) {
+      if (!txt) return;
+      var obj = null;
+      try { obj = JSON.parse(txt); } catch (e) { return; }
+      if (!obj) return;
+      if (typeof obj.token === "string") state.token = obj.token;
+      if (Array.isArray(obj.sessions)) state.sessions = obj.sessions;
+      if (typeof obj.current === "string") state.current = obj.current;
+      if (typeof obj.profile === "string") state.model = obj.profile;
+      if (state.current) {
+        var found = false;
+        for (var i = 0; i < state.sessions.length; i++) {
+          if (state.sessions[i].id === state.current) { found = true; break; }
+        }
+        if (!found) state.current = state.sessions.length ? state.sessions[0].id : "";
+      }
+      saveLocal(); renderAll(); renderAuthBadge();
+    }).catch(function () {});
+  }
+  function currentSession() {
+    for (var i = 0; i < state.sessions.length; i++) {
+      if (state.sessions[i].id === state.current) return state.sessions[i];
+    }
+    return null;
+  }
+  function shortId(id) { return id.length > 10 ? id.slice(0, 6) + "…" + id.slice(-4) : id; }
+  function fmtSize(n) {
+    if (n < 1024) return n + "B";
+    if (n < 1048576) return (n / 1024).toFixed(1) + "KB";
+    return (n / 1048576).toFixed(1) + "MB";
+  }
+
+  /* ---------- 会话列表（含改名） ---------- */
+  function renderSessions() {
+    sessionsEl.innerHTML = "";
+    if (!state.sessions.length) {
+      sessionsEl.innerHTML = '<div style="padding:20px 12px;color:#b0b6bf;font-size:12px;text-align:center;">还没有会话，点“新建”开始</div>';
+      return;
+    }
+    state.sessions.forEach(function (s) {
+      var div = document.createElement("div");
+      div.className = "session" + (s.id === state.current ? " active" : "");
+      var title = document.createElement("span");
+      title.className = "title";
+      title.textContent = s.title || "新会话";
+      var ren = document.createElement("button");
+      ren.className = "icon-btn"; ren.textContent = "✎"; ren.title = "重命名";
+      var del = document.createElement("button");
+      del.className = "icon-btn danger"; del.textContent = "×"; del.title = "删除会话";
+      ren.onclick = function (e) { e.stopPropagation(); startRename(div, s, title); };
+      del.onclick = function (e) {
+        e.stopPropagation();
+        if (!confirm("删除会话「" + (s.title || "新会话") + "」？")) return;
+        state.sessions = state.sessions.filter(function (x) { return x.id !== s.id; });
+        if (state.current === s.id) {
+          state.current = state.sessions.length ? state.sessions[0].id : "";
+        }
+        persist(); renderAll();
+      };
+      div.appendChild(title); div.appendChild(ren); div.appendChild(del);
+      div.onclick = function () { state.current = s.id; persist(); renderAll(); };
+      sessionsEl.appendChild(div);
+    });
+  }
+
+  function startRename(div, s, titleEl) {
+    var input = document.createElement("input");
+    input.className = "rename-input";
+    input.value = s.title || "";
+    input.placeholder = "会话标题";
+    div.replaceChild(input, titleEl);
+    input.focus(); input.select();
+    input.onkeydown = function (e) {
+      if (e.key === "Enter") { e.preventDefault(); input.blur(); }
+      if (e.key === "Escape") { input.value = s.title || ""; input.blur(); }
+    };
+    input.onblur = function () {
+      s.title = input.value.trim();
+      if (!s.title) s.title = "";           // 空标题回落到首条消息逻辑
+      persist(); renderAll();
+    };
+    input.onclick = function (e) { e.stopPropagation(); };
+  }
+
+  /* ---------- 消息区 ---------- */
+  function renderMessages() {
+    var s = currentSession();
+    chatTitle.textContent = s ? (s.title || "新会话") : "未选择会话";
+    messagesEl.innerHTML = "";
+    if (!s || !s.messages.length) {
+      messagesEl.innerHTML = '<div class="empty">' +
+        (s ? "还没有消息，开始对话吧" : "新建或选择一个会话开始对话") + '</div>';
+      return;
+    }
+    s.messages.forEach(function (m) {
+      var div = document.createElement("div");
+      div.className = "bubble " + (m.role === "user" ? "user" : "assistant");
+      div.textContent = m.content;
+      (m.atts || []).forEach(function (a) {
+        var line = document.createElement("div");
+        line.className = "att-line";
+        line.textContent = "📎 " + a.name + "（" + fmtSize(a.size) + "）";
+        div.appendChild(line);
+      });
+      messagesEl.appendChild(div);
+    });
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+  function renderAll() { renderSessions(); renderMessages(); }
+
+  /* ---------- 设置弹窗 ---------- */
+  function renderAuthBadge() {
+    if (state.token) {
+      authBadge.textContent = "已配置身份：" + state.token.slice(0, 4) + "****";
+      authBadge.className = "auth-badge ok";
+    } else {
+      authBadge.textContent = "未配置身份";
+      authBadge.className = "auth-badge";
+    }
+  }
+  document.getElementById("settingsBtn").onclick = function () {
+    setTokenEl.value = state.token;
+    fillModelOptions();
+    modalMask.classList.add("show");
+    setTokenEl.focus();
+  };
+  /* 模型下拉框：从桌面壳桥拿已配好 key 的套件列表；无桥/无套件则整行隐藏 */
+  function fillModelOptions() {
+    var api = bridge();
+    if (!api || !api.list_profiles) { modelRow.style.display = "none"; return; }
+    api.list_profiles().then(function (txt) {
+      var names = String(txt || "").split(",").filter(function (s) { return s.trim(); });
+      if (!names.length) { modelRow.style.display = "none"; return; }
+      setModelEl.innerHTML = "";
+      names.forEach(function (n) {
+        var opt = document.createElement("option");
+        opt.value = n.trim(); opt.textContent = n.trim();
+        setModelEl.appendChild(opt);
+      });
+      if (names.indexOf(state.model) >= 0) setModelEl.value = state.model;
+      modelRow.style.display = "block";
+    }).catch(function () { modelRow.style.display = "none"; });
+  }
+  document.getElementById("cancelSet").onclick = function () {
+    modalMask.classList.remove("show");
+  };
+  modalMask.onclick = function (e) { if (e.target === modalMask) modalMask.classList.remove("show"); };
+  document.getElementById("saveSet").onclick = function () {
+    state.token = setTokenEl.value.trim();
+    state.model = setModelEl.value || state.model;
+    persist(); renderAuthBadge();
+    var api = bridge();
+    if (api && api.set_profile && state.model) api.set_profile(state.model);
+    modalMask.classList.remove("show");
+  };
+  setTokenEl.onkeydown = function (e) {
+    if (e.key === "Enter") document.getElementById("saveSet").click();
+    if (e.key === "Escape") modalMask.classList.remove("show");
+  };
+
+  /* ---------- 拖拽上传 ---------- */
+  function addFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    files.forEach(function (f) {
+      if (f.size > MAX_ATT_MB * 1048576) {
+        alert("「" + f.name + "」超过 " + MAX_ATT_MB + "MB，未添加");
+        return;
+      }
+      pending.push({ file: f, name: f.name, mime: f.type || "", size: f.size });
+    });
+    renderAtts();
+  }
+  function renderAtts() {
+    attBar.innerHTML = "";
+    attBar.className = pending.length ? "show" : "";
+    pending.forEach(function (p, i) {
+      var chip = document.createElement("span");
+      chip.className = "att-chip";
+      var name = document.createElement("span");
+      name.className = "name"; name.textContent = p.name; name.title = p.name;
+      var size = document.createElement("span");
+      size.className = "size"; size.textContent = fmtSize(p.size);
+      var rm = document.createElement("button");
+      rm.className = "rm"; rm.textContent = "×"; rm.title = "移除";
+      rm.onclick = function () { pending.splice(i, 1); renderAtts(); };
+      chip.appendChild(name); chip.appendChild(size); chip.appendChild(rm);
+      attBar.appendChild(chip);
+    });
+  }
+
+  var dragDepth = 0;
+  mainArea.addEventListener("dragenter", function (e) {
+    e.preventDefault(); dragDepth++; mainArea.classList.add("dragging");
+  });
+  mainArea.addEventListener("dragover", function (e) { e.preventDefault(); });
+  mainArea.addEventListener("dragleave", function (e) {
+    e.preventDefault();
+    if (--dragDepth <= 0) { dragDepth = 0; mainArea.classList.remove("dragging"); }
+  });
+  mainArea.addEventListener("drop", function (e) {
+    e.preventDefault(); dragDepth = 0; mainArea.classList.remove("dragging");
+    if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+  });
+
+  /* ---------- 发送 ---------- */
+  function readBase64(file, cb) {
+    var r = new FileReader();
+    r.onload = function () {
+      var res = String(r.result);
+      var idx = res.indexOf(",");
+      cb(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    r.onerror = function () { cb(""); };
+    r.readAsDataURL(file);
+  }
+
+  function send() {
+    var text = inputEl.value.trim();
+    var s = currentSession();
+    if (!text && !pending.length) return;
+    if (!s) { alert("请先新建或选择一个会话"); return; }
+    if (!state.token.trim()) {
+      alert("请先点左下角「⚙ 设置」填写身份 token");
+      document.getElementById("settingsBtn").click();
+      return;
+    }
+
+    var atts = pending.map(function (p) { return { name: p.name, mime: p.mime, size: p.size }; });
+    s.messages.push({ role: "user", content: text || "（附件）", atts: atts });
+    if (!s.title) s.title = (text || atts[0].name).slice(0, 20);
+    persist(); renderAll();
+    inputEl.value = "";
+    sendBtn.disabled = true;
+    sendBtn.textContent = "发送中…";
+
+    var body = { message: text, session_id: s.id, token: state.token.trim() };
+    var toRead = pending.slice();
+    pending = []; renderAtts();
+
+    var done = 0;
+    if (!toRead.length) return post(body, s);
+    toRead.forEach(function (p, i) {
+      readBase64(p.file, function (b64) {
+        var key = p.mime.indexOf("image/") === 0 ? "images" : "files";
+        body[key] = (body[key] || []).concat(
+          [{ name: p.name, mime: p.mime, size: p.size, content_base64: b64 }]);
+        done++;
+        if (done === toRead.length) post(body, s);
+      });
+    });
+  }
+
+  function post(body, s) {
+    fetch(API + "/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    })
+    .then(function (r) { return r.json(); })
+    .then(function (data) {
+      var reply = (data && data.ok && data.reply) ? data.reply :
+                  ("请求失败：" + ((data && data.error) || "未知错误"));
+      s.messages.push({ role: "assistant", content: reply });
+      persist(); renderAll();
+    })
+    .catch(function (err) {
+      s.messages.push({ role: "assistant", content: "连接后端失败：" + err.message });
+      persist(); renderAll();
+    })
+    .finally(function () {
+      sendBtn.disabled = false;
+      sendBtn.textContent = "发送";
+    });
+  }
+
+  document.getElementById("newBtn").onclick = function () {
+    var id = "s" + Date.now();
+    state.sessions.unshift({ id: id, title: "", messages: [] });
+    state.current = id;
+    persist(); renderAll();
+    inputEl.focus();
+  };
+  sendBtn.onclick = send;
+  inputEl.onkeydown = function (e) {
+    if (e.ctrlKey && e.key === "Enter") { e.preventDefault(); send(); }
+  };
+
+  function checkHealth() {
+    fetch(API + "/api/health")
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        var model = d.ark_model ? (" · " + String(d.ark_model).slice(0, 24)) : "";
+        statusEl.textContent = d.ok ? "● 后端已连接" + model : "● 后端异常";
+        statusEl.style.color = d.ok ? "#1d9e75" : "#e24b4a";
+      })
+      .catch(function () {
+        statusEl.textContent = "● 后端未启动";
+        statusEl.style.color = "#e24b4a";
+      });
+  }
+
+  renderAll();
+  renderAuthBadge();
+  checkHealth();
+  setInterval(checkHealth, 10000);
+  // 桥就绪后再从磁盘读一次（文件为准）；事件已过则直接尝试
+  window.addEventListener("pywebviewready", loadFromDisk);
+  loadFromDisk();
+})();
+</script>
+</body>
+</html>

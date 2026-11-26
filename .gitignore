@@ -4,6 +4,7 @@
 *.env
 !deploy/ttguoguo/.env.example
 token-svc/db_config.json
+db_config.json
 deploy/ttguoguo/init/01-data.sql
 teacher.env
 
@@ -23,6 +24,24 @@ interface/interface_pid.txt
 backend/uploads/*
 !backend/uploads/.gitkeep
 
+# ===== 运行时产物（服务日志 / LangGraph dev 缓存 / 虚拟环境）=====
+logs/
+agent/.langgraph_api/
+.venv/
+venv/
+
 # ===== IDE =====
 .idea/
 .vscode/
+
+# ===== 桌面端运行/打包产物 =====
+desktop/build/
+desktop/dist/
+desktop/data/
+desktop/uploads/
+
+# ===== 测评/上传运行时产物 =====
+evals/report.*
+evals/trace.*
+agent/uploads/*
+!agent/uploads/.gitkeep

@@ -10,7 +10,7 @@
      环境变量 VOLC_APPID / VOLC_ACCESS_TOKEN
      → TTS 走 v1 接口，ASR 走 v2
 
-对外接口（teacher_agent.py 只用这几个）：
+对外接口（graph_core.py 只用这几个）：
   init(env) -> status dict
   synthesize(text, emotion) -> mp3 bytes
   transcribe(pcm16k, rate) -> str

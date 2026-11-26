@@ -1,0 +1,14 @@
+{
+  "dependencies": [
+    "langgraph",
+    "langchain-core",
+    "fastapi",
+    "uvicorn",
+    "pydantic",
+    "pymysql"
+  ],
+  "graphs": {
+    "teacher": "./studio_entry.py:graph"
+  },
+  "env": "teacher.env"
+}
