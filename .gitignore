@@ -1,6 +1,6 @@
 # ===== 密钥与凭据（绝不入库）=====
-。env
 .env
+agent/.env
 *.env
 !deploy/ttguoguo/.env.example
 token-svc/db_config.json
@@ -18,6 +18,7 @@ backend/port.txt
 backend/pid.txt
 backend/interface_port.txt
 backend/interface_pid.txt
+backend/.env
 interface/interface_port.txt
 interface/interface_pid.txt
 # 素材库上传文件
@@ -25,7 +26,7 @@ backend/uploads/*
 !backend/uploads/.gitkeep
 
 # ===== 运行时产物（服务日志 / LangGraph dev 缓存 / 虚拟环境）=====
-logs/
+agent/logs/
 agent/.langgraph_api/
 .venv/
 venv/
@@ -35,13 +36,13 @@ venv/
 .vscode/
 
 # ===== 桌面端运行/打包产物 =====
-desktop/build/
-desktop/dist/
-desktop/data/
-desktop/uploads/
+agent/desktop/build/
+agent/desktop/dist/
+agent/desktop/data/
+agent/desktop/uploads/
 
 # ===== 测评/上传运行时产物 =====
-evals/report.*
-evals/trace.*
+agent/evals/report.*
+agent/evals/trace.*
 agent/uploads/*
 !agent/uploads/.gitkeep

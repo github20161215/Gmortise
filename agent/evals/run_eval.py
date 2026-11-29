@@ -61,7 +61,7 @@ class ReplyGiven(rubric.BaseMetric):
 
     name = "reply_given"
     threshold = 0.5
-    # 报错占位 + capabilities.teach 的全部降级文案标记：
+    # 报错占位 + capabilities.chat 的全部降级文案标记：
     # 模型不可用/没配 key 时能力层会降级出一句提示，图仍能跑完（trace 干净、延迟也低），
     # 如果不拦，测评会"假通过"。新增降级文案时同步补这里。
     _BAD_MARKS = ("请求失败", "连接后端失败", "Internal Server Error",
